@@ -1,22 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest>
-  <!-- OPPO A33f (msm8916_32) - LineageOS 16.0 scaffold
-       Prepared for GitHub user: lasithnadeepa00-bot
-       You must fork the 3 repos below and create branch `lineage-16.0-a33f`
-       from the upstream 17.1 branch (device: lineageos-17.1, vendor/kernel: lineage-17.1). -->
-
-  <!-- Device/vendor/kernel: your forks (create lineage-16.0-a33f branch first) -->
+  <!-- OPPO A33f (msm8916_32) - LineageOS 16.0 scaffold -->
   <project name="lasithnadeepa00-bot/device_oppo_a33" path="device/oppo/A33" remote="github" revision="lineage-16.0-a33f" />
-  <!-- vendor repo root contains A33/ directory, so clone to vendor/oppo -->
-<project name="lasithnadeepa00-bot/vendor_oppo_a33" path="vendor/oppo" remote="github" revision="lineage-16.0-a33f" />
+  <project name="lasithnadeepa00-bot/vendor_oppo_a33" path="vendor/oppo" remote="github" revision="lineage-16.0-a33f" />
   <project name="lasithnadeepa00-bot/kernel_oppo_A37f" path="kernel/oppo/msm8939" remote="github" revision="lineage-16.0-a33f" />
 
-  <!-- Common msm8916 deps (adjust if build complains about missing repos) -->
   <project name="LineageOS/android_device_qcom_common" path="device/qcom/common" remote="github" revision="lineage-15.1" />
-  <!-- VNDK v28 prebuilts needed by some 17.1 trees; LOS 16.0 default manifest includes only v27 -->
+  <project name="LineageOS/android_external_sony_boringssl-compat" path="external/sony/boringssl-compat" remote="github" revision="lineage-16.0" />
   <project path="prebuilts/vndk/v28" name="platform/prebuilts/vndk/v28" groups="pdk" clone-depth="1" remote="aosp" revision="refs/tags/android-10.0.0_r46" />
-
-  
-  <project name="YOUR_GITHUB/device_oppo_msm8916-common" path="device/oppo/msm8916-common" remote="github" revision="lineage-16.0" />
-  -->
 </manifest>
