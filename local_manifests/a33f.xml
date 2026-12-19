@@ -7,7 +7,8 @@
 
   <!-- Device/vendor/kernel: your forks (create lineage-16.0-a33f branch first) -->
   <project name="lasithnadeepa00-bot/device_oppo_a33" path="device/oppo/A33" remote="github" revision="lineage-16.0-a33f" />
-  <project name="lasithnadeepa00-bot/vendor_oppo_a33" path="vendor/oppo/A33" remote="github" revision="lineage-16.0-a33f" />
+  <!-- vendor repo root contains A33/ directory, so clone to vendor/oppo -->
+<project name="lasithnadeepa00-bot/vendor_oppo_a33" path="vendor/oppo" remote="github" revision="lineage-16.0-a33f" />
   <project name="lasithnadeepa00-bot/kernel_oppo_A37f" path="kernel/oppo/msm8939" remote="github" revision="lineage-16.0-a33f" />
 
   <!-- Common msm8916 deps (adjust if build complains about missing repos) -->
