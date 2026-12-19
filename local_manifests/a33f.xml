@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- OPPO A33f (msm8916_32) - LineageOS 16.0 scaffold
+       Prepared for GitHub user: lasithnadeepa00-bot
+       You must fork the 3 repos below and create branch `lineage-16.0-a33f`
+       from the upstream 17.1 branch (device: lineageos-17.1, vendor/kernel: lineage-17.1). -->
+
+  <!-- Device/vendor/kernel: your forks (create lineage-16.0-a33f branch first) -->
+  <project name="lasithnadeepa00-bot/device_oppo_a33" path="device/oppo/A33" remote="github" revision="lineage-16.0-a33f" />
+  <project name="lasithnadeepa00-bot/vendor_oppo_a33" path="vendor/oppo/A33" remote="github" revision="lineage-16.0-a33f" />
+  <project name="lasithnadeepa00-bot/kernel_oppo_A37f" path="kernel/oppo/msm8939" remote="github" revision="lineage-16.0-a33f" />
+
+  <!-- Common msm8916 deps (adjust if build complains about missing repos) -->
+  <project name="LineageOS/android_device_qcom_common" path="device/qcom/common" remote="github" revision="lineage-15.1" />
+  <project name="LineageOS/android_external_sony_boringssl-compat" path="external/sony/boringssl-compat" remote="github" revision="lineage-16.0" />
+
+  <!-- If the 17.1 device tree expects msm8916-common, add your fork here and point device/oppo/A33 to it.
+  <project name="YOUR_GITHUB/device_oppo_msm8916-common" path="device/oppo/msm8916-common" remote="github" revision="lineage-16.0" />
+  -->
+</manifest>
