@@ -62,7 +62,7 @@ jobs:
           cd ~/android/los16
           repo init -u "${{ inputs.manifest_url }}" -b "${{ inputs.manifest_branch }}" --git-lfs --depth=1
 
-       - name: Install local manifest
+      - name: Install local manifest
         run: |
           mkdir -p ~/android/los16/.repo/local_manifests
           if [ -n "${{ inputs.local_manifest_repo }}" ]; then
@@ -76,8 +76,7 @@ jobs:
           fi
           echo "=== local manifest ==="
           cat ~/android/los16/.repo/local_manifests/a33f.xml
-      
-          
+
       - name: Sync sources
         run: |
           cd ~/android/los16
@@ -99,3 +98,11 @@ jobs:
           mkdir -p ~/out
           find ~/android/los16/out/target/product -maxdepth 3 -type f \( -name "lineage-*.zip" -o -name "boot.img" -o -name "recovery.img" -o -name "system.img" \) -exec cp -v {} ~/out/ \; || true
           ls -lah ~/out
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: los16-a33f-output
+          path: ~/out/*
+          if-no-files-found: warn
