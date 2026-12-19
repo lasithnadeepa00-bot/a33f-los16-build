@@ -13,9 +13,10 @@
 
   <!-- Common msm8916 deps (adjust if build complains about missing repos) -->
   <project name="LineageOS/android_device_qcom_common" path="device/qcom/common" remote="github" revision="lineage-15.1" />
-  <project name="LineageOS/android_external_sony_boringssl-compat" path="external/sony/boringssl-compat" remote="github" revision="lineage-16.0" />
+  <!-- VNDK v28 prebuilts needed by some 17.1 trees; LOS 16.0 default manifest includes only v27 -->
+  <project path="prebuilts/vndk/v28" name="platform/prebuilts/vndk/v28" groups="pdk" clone-depth="1" remote="aosp" />
 
-  <!-- If the 17.1 device tree expects msm8916-common, add your fork here and point device/oppo/A33 to it.
+  
   <project name="YOUR_GITHUB/device_oppo_msm8916-common" path="device/oppo/msm8916-common" remote="github" revision="lineage-16.0" />
   -->
 </manifest>
