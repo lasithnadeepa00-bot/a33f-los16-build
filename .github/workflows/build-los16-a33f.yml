@@ -82,6 +82,28 @@ jobs:
           cd ~/android/los16
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
+      - name: Set up Python for legacy LOS 16 build tools
+        run: |
+          # LOS 16 host tools (merge-event-log-tags.py, event_log_tags.py, ...)
+          # are Python 2. On ubuntu-22.04 'python' points to Python 3, so we
+          # install python2 and make 'python' resolve to it for the Build step.
+          if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
+             && sudo add-apt-repository -y ppa:deadsnakes/ppa \
+             && sudo apt-get update \
+             && sudo apt-get install -y python2; then
+            mkdir -p ~/bin
+            ln -sf /usr/bin/python2 ~/bin/python
+            python --version
+            echo "Using Python 2 for legacy build tools"
+          else
+            echo "python2 unavailable; falling back to 2to3 conversion"
+            cd ~/android/los16
+            2to3 -w -n build/make/tools/merge-event-log-tags.py \
+                      build/make/tools/event_log_tags.py || true
+            sed -i 's/hashlib\.md5(str)/hashlib.md5(str.encode())/' \
+                   build/make/tools/merge-event-log-tags.py
+          fi
+
       - name: Build
         run: |
           cd ~/android/los16
