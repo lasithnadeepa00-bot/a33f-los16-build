@@ -119,9 +119,15 @@ jobs:
           sudo cp -f "$HOME/bin/make" /usr/bin/make
           sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
           echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
-          echo "make in HOME: $($HOME/bin/make --version | head -1)"
-          echo "make in /usr/bin: $(/usr/bin/make --version | head -1)"
-          echo "make in PATH: $(command -v make)"
+          echo "== make locations =="
+          command -v make || true
+          ls -l "$HOME/bin/make" /usr/bin/make || true
+          echo "== make versions =="
+          "$HOME/bin/make" --version | head -2 || true
+          /usr/bin/make --version | head -2 || true
+          echo "== ldd =="
+          ldd "$HOME/bin/make" || true
+          "$HOME/bin/make" --version | head -1 | grep -q "4.2.1"
 
       - name: Build
         run: |
@@ -137,9 +143,18 @@ jobs:
           if [ -x "$HOME/bin/make" ]; then
             sudo cp -f "$HOME/bin/make" /usr/bin/make
             sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
+            # also override AOSP prebuilts make if present
+            for p in \
+              "$PWD/prebuilts/build-tools/linux-x86/bin/make" \
+              "$PWD/prebuilts/build-tools/path/linux-x86/make"; do
+              if [ -e "$p" ] || [ -L "$p" ]; then
+                sudo cp -f "$HOME/bin/make" "$p" || true
+              fi
+            done
           fi
           echo "Using make: $(command -v make)"
           make --version | head -1
+          make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version (need 4.2.1 for kernel 3.10)"; exit 1; }
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
       - name: Collect artifacts
