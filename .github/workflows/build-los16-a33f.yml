@@ -1,130 +1,24 @@
-name: Build LineageOS 16.0 (A33f)
-
-on:
-  workflow_dispatch:
-    inputs:
-      device:
-        description: 'Lunch device'
-        required: true
-        default: 'lineage_A33-userdebug'
-      manifest_url:
-        description: 'ROM manifest repo'
-        required: true
-        default: 'https://github.com/LineageOS/android.git'
-      manifest_branch:
-        description: 'Manifest branch'
-        required: true
-        default: 'lineage-16.0'
-      local_manifest_repo:
-        description: 'Raw URL to your a33f.xml local manifest (or leave default and commit it to the build repo)'
-        required: false
-        default: ''
-
-jobs:
-  build:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 720
-
-    steps:
-      - name: Checkout scaffold
-        uses: actions/checkout@v4
-
-      - name: Free disk space
+      - name: Use compatible make for kernel 3.10
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af || true
-          df -h
-
-      - name: Install build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev \
-            gcc-multilib g++-multilib libc6-dev-i386 libncurses5 lib32ncurses5-dev x11proto-core-dev \
-            libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python3 rsync \
-            libssl-dev bc ccache
-
-      - name: Install repo tool
-        run: |
+          # Kernel 3.10 (A33f) fails on ubuntu-22.04's make 4.3 with:
+          # "Makefile:806: *** multiple target patterns. Stop."
+          # Prefer AOSP prebuilts make; fall back to building make 4.2.1.
           mkdir -p ~/bin
-          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
-          chmod a+x ~/bin/repo
-          echo "$HOME/bin" >> $GITHUB_PATH
-
-      - name: Git config
-        run: |
-          git config --global user.name "CI Builder"
-          git config --global user.email "ci@example.invalid"
-          git config --global color.ui false
-
-      - name: Init repo
-        run: |
-          mkdir -p ~/android/los16
-          cd ~/android/los16
-          repo init -u "${{ inputs.manifest_url }}" -b "${{ inputs.manifest_branch }}" --git-lfs --depth=1
-
-      - name: Install local manifest
-        run: |
-          mkdir -p ~/android/los16/.repo/local_manifests
-          if [ -n "${{ inputs.local_manifest_repo }}" ]; then
-            curl -L "${{ inputs.local_manifest_repo }}" -o ~/android/los16/.repo/local_manifests/a33f.xml
-          elif [ -f "$GITHUB_WORKSPACE/local_manifests/a33f.xml" ]; then
-            cp "$GITHUB_WORKSPACE/local_manifests/a33f.xml" ~/android/los16/.repo/local_manifests/a33f.xml
-          elif [ -f "$GITHUB_WORKSPACE/rom-los16-a33f/local_manifests/a33f.xml" ]; then
-            cp "$GITHUB_WORKSPACE/rom-los16-a33f/local_manifests/a33f.xml" ~/android/los16/.repo/local_manifests/a33f.xml
+          if [ -x ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ]; then
+            ln -sf ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ~/bin/make
+            echo "Using prebuilts make"
           else
-            echo "a33f.xml not found" && exit 1
+            echo "Prebuilts make not found; building make 4.2.1"
+            sudo apt-get install -y wget build-essential
+            cd /tmp
+            wget -q https://ftp.gnu.org/gnu/make/make-4.2.1.tar.gz
+            tar xf make-4.2.1.tar.gz
+            cd make-4.2.1
+            ./configure --prefix=$HOME/make-4.2.1
+            make -j"$(nproc)"
+            make install
+            ln -sf $HOME/make-4.2.1/bin/make ~/bin/make
           fi
-          echo "=== local manifest ==="
-          cat ~/android/los16/.repo/local_manifests/a33f.xml
-
-      - name: Sync sources
-        run: |
-          cd ~/android/los16
-          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
-
-      - name: Set up Python for legacy LOS 16 build tools
-        run: |
-          # LOS 16 host tools (merge-event-log-tags.py, event_log_tags.py, ...)
-          # are Python 2. On ubuntu-22.04 'python' points to Python 3, so we
-          # install python2 and make 'python' resolve to it for the Build step.
-          if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
-             && sudo add-apt-repository -y ppa:deadsnakes/ppa \
-             && sudo apt-get update \
-             && sudo apt-get install -y python2; then
-            mkdir -p ~/bin
-            ln -sf /usr/bin/python2 ~/bin/python
-            python --version
-            echo "Using Python 2 for legacy build tools"
-          else
-            echo "python2 unavailable; falling back to 2to3 conversion"
-            cd ~/android/los16
-            2to3 -w -n build/make/tools/merge-event-log-tags.py \
-                      build/make/tools/event_log_tags.py || true
-            sed -i 's/hashlib\.md5(str)/hashlib.md5(str.encode())/' \
-                   build/make/tools/merge-event-log-tags.py
-          fi
-
-      - name: Build
-        run: |
-          cd ~/android/los16
-          export USE_CCACHE=1
-          export CCACHE_DIR=$HOME/.ccache
-          ccache -M 10G || true
-          source build/envsetup.sh
-          lunch "${{ inputs.device }}"
-          mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
-
-      - name: Collect artifacts
-        if: always()
-        run: |
-          mkdir -p ~/out
-          find ~/android/los16/out/target/product -maxdepth 3 -type f \( -name "lineage-*.zip" -o -name "boot.img" -o -name "recovery.img" -o -name "system.img" \) -exec cp -v {} ~/out/ \; || true
-          ls -lah ~/out
-
-      - name: Upload artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: los16-a33f-output
-          path: ~/out/*
-          if-no-files-found: warn
+          export PATH="$HOME/bin:$PATH"
+          echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
+          ~/bin/make --version | head -1
