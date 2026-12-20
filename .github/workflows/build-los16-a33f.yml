@@ -137,9 +137,10 @@ jobs:
           ccache -M 10G || true
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
-          # envsetup may prepend AOSP prebuilts (make 4.3) to PATH; force make 4.2.1.
+          # envsetup/lunch may prepend AOSP prebuilts (make 4.3) or define a make wrapper.
           export PATH="$HOME/bin:$PATH"
           hash -r
+          unset -f make 2>/dev/null || true
           if [ -x "$HOME/bin/make" ]; then
             sudo cp -f "$HOME/bin/make" /usr/bin/make
             sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
@@ -153,8 +154,8 @@ jobs:
             done
           fi
           echo "Using make: $(command -v make)"
-          make --version | head -1
-          make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version (need 4.2.1 for kernel 3.10)"; exit 1; }
+          command make --version | head -1
+          command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version (need 4.2.1 for kernel 3.10)"; exit 1; }
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
       - name: Collect artifacts
