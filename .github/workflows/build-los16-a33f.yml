@@ -119,8 +119,8 @@ jobs:
           sudo cp -f "$HOME/bin/make" /usr/bin/make
           sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
           echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
-          echo "make in HOME: GNU Make 4.2.1 $($HOME/bin/make --version | head -1)"
-          echo "make in /usr/bin: GNU Make 4.2.1 $(/usr/bin/make --version | head -1)"
+          echo "make in HOME: $($HOME/bin/make --version | head -1)"
+          echo "make in /usr/bin: $(/usr/bin/make --version | head -1)"
           echo "make in PATH: $(command -v make)"
 
       - name: Build
