@@ -108,22 +108,17 @@ jobs:
         run: |
           # Kernel 3.10 (A33f) fails on ubuntu-22.04's make 4.3 with:
           # "Makefile:806: *** multiple target patterns. Stop."
-          # Prefer AOSP prebuilts make; fall back to building make 4.2.1.
+          # Prefer AOSP prebuilts make; fall back to a known-good make 4.2.1 binary.
           mkdir -p ~/bin
           if [ -x ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ]; then
             ln -sf ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ~/bin/make
             echo "Using prebuilts make"
           else
-            echo "Prebuilts make not found; building make 4.2.1"
-            sudo apt-get install -y wget build-essential
+            echo "Prebuilts make not found; installing make 4.2.1 binary"
             cd /tmp
-            wget -q https://ftp.gnu.org/gnu/make/make-4.2.1.tar.gz
-            tar xf make-4.2.1.tar.gz
-            cd make-4.2.1
-            ./configure --prefix=$HOME/make-4.2.1
-            make -j"$(nproc)"
-            make install
-            ln -sf $HOME/make-4.2.1/bin/make ~/bin/make
+            wget -q http://archive.ubuntu.com/ubuntu/pool/main/m/make-dfsg/make_4.2.1-1.2_amd64.deb
+            dpkg-deb -x make_4.2.1-1.2_amd64.deb /tmp/make421
+            ln -sf /tmp/make421/usr/bin/make ~/bin/make
           fi
           export PATH="$HOME/bin:$PATH"
           echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
