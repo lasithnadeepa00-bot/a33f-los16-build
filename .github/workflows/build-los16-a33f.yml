@@ -106,23 +106,17 @@ jobs:
 
       - name: Use compatible make for kernel 3.10
         run: |
-          # Kernel 3.10 (A33f) fails on ubuntu-22.04's make 4.3 with:
+          # Kernel 3.10 (A33f) fails with host make 4.3:
           # "Makefile:806: *** multiple target patterns. Stop."
-          # Prefer AOSP prebuilts make; fall back to a known-good make 4.2.1 binary.
+          # Install Ubuntu make 4.2.1 binary and force it first in PATH.
           mkdir -p ~/bin
-          if [ -x ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ]; then
-            ln -sf ~/android/los16/prebuilts/build-tools/linux-x86/bin/make ~/bin/make
-            echo "Using prebuilts make"
-          else
-            echo "Prebuilts make not found; installing make 4.2.1 binary"
-            cd /tmp
-            wget -q http://archive.ubuntu.com/ubuntu/pool/main/m/make-dfsg/make_4.2.1-1.2_amd64.deb
-            dpkg-deb -x make_4.2.1-1.2_amd64.deb /tmp/make421
-            ln -sf /tmp/make421/usr/bin/make ~/bin/make
-          fi
-          export PATH="$HOME/bin:$PATH"
+          cd /tmp
+          wget -q http://archive.ubuntu.com/ubuntu/pool/main/m/make-dfsg/make_4.2.1-1.2_amd64.deb
+          dpkg-deb -x make_4.2.1-1.2_amd64.deb /tmp/make421
+          cp /tmp/make421/usr/bin/make "$HOME/bin/make"
+          chmod +x "$HOME/bin/make"
           echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
-          ~/bin/make --version | head -1
+          "$HOME/bin/make" --version | head -1
 
       - name: Build
         run: |
