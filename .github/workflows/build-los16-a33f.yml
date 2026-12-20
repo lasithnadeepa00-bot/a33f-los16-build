@@ -126,9 +126,14 @@ jobs:
           ccache -M 10G || true
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
-          # envsetup may prepend AOSP prebuilts (make 4.3) to PATH; force our make 4.2.1 first.
+          # envsetup may prepend AOSP prebuilts (make 4.3) to PATH; force make 4.2.1.
           export PATH="$HOME/bin:$PATH"
-          echo "Using make: $(which make)"
+          hash -r
+          if [ -x "$HOME/bin/make" ]; then
+            sudo cp -f "$HOME/bin/make" /usr/bin/make
+            sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
+          fi
+          echo "Using make: $(command -v make)"
           make --version | head -1
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
