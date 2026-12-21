@@ -94,11 +94,14 @@ jobs:
           import pathlib
           p = pathlib.Path('kernel/oppo/msm8939/arch/arm64/Makefile')
           s = p.read_text()
+          old = 'LIBGCC \t\t:= $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)'
+          # tolerate tab/space variants
           if 'LIBGCC' in s and '-print-libgcc-file-name' in s:
               lines = s.splitlines(True)
               for i, line in enumerate(lines):
                   if line.lstrip().startswith('LIBGCC') and '-print-libgcc-file-name' in line:
                       indent = line[:len(line) - len(line.lstrip())]
+                      # Only keep the result if it looks like a real path; otherwise empty.
                       lines[i] = indent + 'LIBGCC := $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name 2>/dev/null)\n'
                       lines.insert(i + 1, indent + 'LIBGCC := $(if $(filter %.a,$(LIBGCC)),$(LIBGCC),)\n')
                       print('patched LIBGCC line', i + 1)
@@ -107,6 +110,19 @@ jobs:
           else:
               print('LIBGCC line not found; skipping')
           PY
+
+      - name: Patch kernel CC (bypass Python-2 gcc-wrapper.py)
+        run: |
+          # Makefile:345 -> CC = $(srctree)/scripts/gcc-wrapper.py $(REAL_CC)
+          # gcc-wrapper.py has "#! /usr/bin/env python2" and Python-2 print syntax.
+          # If python2 is missing, /bin/sh parses the .py file and fails with
+          #   /bin/sh: 1: Syntax error: "(" unexpected
+          # at scripts/mod/empty.o. Use the real compiler directly instead.
+          set -e
+          cd ~/android/los16
+          sed -i 's|^CC[[:space:]]*=.*gcc-wrapper.py.*$(REAL_CC).*|CC = $(REAL_CC)|' kernel/oppo/msm8939/Makefile
+          echo "== CC line now =="
+          grep -n '^CC[[:space:]]*=' kernel/oppo/msm8939/Makefile | head -3
 
       - name: Set up Python for legacy LOS 16 build tools
         run: |
@@ -130,6 +146,8 @@ jobs:
 
       - name: Use compatible make for kernel 3.10
         run: |
+          # Kernel 3.10 fails with host make 4.3 ("multiple target patterns").
+          # Force Ubuntu make 4.2.1 everywhere.
           set -e
           mkdir -p ~/bin
           cd /tmp
@@ -146,9 +164,15 @@ jobs:
 
       - name: Set up kernel cross-compilers (ABSOLUTE paths)
         run: |
+          # Build passes:
+          #   CROSS_COMPILE="/usr/bin/ccache aarch64-linux-androidkernel-"
+          #   CROSS_COMPILE_ARM32="arm-linux-androideabi-"
+          # ccache resolves the compiler via PATH at *make parse time* too, so the
+          # symlinks MUST have absolute targets (relative ones break in ~/bin).
           set -e
           cd ~/android/los16
           mkdir -p "$HOME/bin"
+
           A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
           if [ -z "$A64_REAL" ]; then
             A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
@@ -159,20 +183,25 @@ jobs:
           fi
           test -n "$A64_REAL" || { echo "ERROR: arm64 prebuilt gcc not found"; exit 1; }
           test -n "$A32_REAL" || { echo "ERROR: arm32 prebuilt gcc not found"; exit 1; }
+
           A64_REAL=$(readlink -f "$A64_REAL")
           A32_REAL=$(readlink -f "$A32_REAL")
           A64_DIR=$(dirname "$A64_REAL")
           A32_DIR=$(dirname "$A32_REAL")
           echo "A64_REAL=$A64_REAL"
           echo "A32_REAL=$A32_REAL"
+
           echo "$HOME/bin" >> $GITHUB_PATH
           echo "$A64_DIR" >> $GITHUB_PATH
           echo "$A32_DIR" >> $GITHUB_PATH
           export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
           hash -r
+
+          # All symlink targets are ABSOLUTE.
           for real in "$A64_DIR"/aarch64-linux-android-*; do
             [ -e "$real" ] || continue
-            base=$(basename "$real"); suf=${base#aarch64-linux-android-}
+            base=$(basename "$real")
+            suf=${base#aarch64-linux-android-}
             ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
             ln -sf "$real" "$A64_DIR/aarch64-linux-androidkernel-$suf"
             sudo ln -sf "$real" "/usr/local/bin/aarch64-linux-androidkernel-$suf" 2>/dev/null || true
@@ -180,14 +209,17 @@ jobs:
           for real in "$A32_DIR"/arm-linux-androideabi-*; do
             [ -e "$real" ] || continue
             base=$(basename "$real")
-            ln -sf "$real" "$HOME/bin/$base"
+            # Name is already correct (arm-linux-androideabi-*); no A32_DIR symlink needed.
+            ln -sf "$real" "$HOME/bin/$base" 2>/dev/null || true
             sudo ln -sf "$real" "/usr/local/bin/$base" 2>/dev/null || true
           done
           ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
           ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc"
           ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+          # A32_REAL is already named arm-linux-androideabi-gcc in A32_DIR; do not re-link it there.
           sudo ln -sf "$A64_REAL" /usr/local/bin/aarch64-linux-androidkernel-gcc 2>/dev/null || true
           sudo ln -sf "$A32_REAL" /usr/local/bin/arm-linux-androideabi-gcc 2>/dev/null || true
+
           echo "== verify toolchains =="
           command -v aarch64-linux-androidkernel-gcc
           command -v arm-linux-androideabi-gcc
@@ -204,6 +236,8 @@ jobs:
           ccache -M 10G || true
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
+
+          # envsetup/lunch prepend AOSP prebuilts and can define a make wrapper.
           mkdir -p "$HOME/bin"
           A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
           [ -z "$A64_REAL" ] && A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
@@ -225,24 +259,31 @@ jobs:
             base=$(basename "$real"); suf=${base#arm-linux-androideabi-}
             ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
           done
+
           export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
           hash -r
           unset -f make 2>/dev/null || true
           if [ -x "$HOME/bin/make" ]; then
             sudo cp -f "$HOME/bin/make" /usr/bin/make
             sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
-            for p in "$PWD/prebuilts/build-tools/linux-x86/bin/make" "$PWD/prebuilts/build-tools/path/linux-x86/make"; do
-              if [ -e "$p" ] || [ -L "$p" ]; then sudo cp -f "$HOME/bin/make" "$p" || true; fi
+            for p in \
+              "$PWD/prebuilts/build-tools/linux-x86/bin/make" \
+              "$PWD/prebuilts/build-tools/path/linux-x86/make"; do
+              if [ -e "$p" ] || [ -L "$p" ]; then
+                sudo cp -f "$HOME/bin/make" "$p" || true
+              fi
             done
           fi
           echo "Using make: $(command -v make)"
           command make --version | head -1
           command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version"; exit 1; }
+
           echo "== final kernel toolchain check =="
           echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
           echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
           /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1
           /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1
+
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
       - name: Collect artifacts
