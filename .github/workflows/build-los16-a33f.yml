@@ -22,7 +22,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    # Set repository variable RUNNER_LABEL to a larger runner (e.g. ubuntu-22.04-xlarge)
+    # if your GitHub plan includes larger runners. Unset => standard 7GB runner.
+    runs-on: "${{ vars.RUNNER_LABEL || 'ubuntu-22.04' }}"
     timeout-minutes: 720
 
     steps:
@@ -45,6 +47,25 @@ jobs:
             sudo mkswap /swapfile
           fi
           sudo swapon /swapfile || true
+
+          # Extra compressed swap in RAM: no disk cost, helps memory spikes.
+          sudo modprobe zram num_devices=1 2>/dev/null || true
+          if [ -e /sys/block/zram0/disksize ]; then
+            echo 8G | sudo tee /sys/block/zram0/disksize
+            sudo mkswap /dev/zram0
+            sudo swapon /dev/zram0 -p 100 || true
+          fi
+
+          # Use swap early rather than letting the OOM killer fire.
+          echo 100 | sudo tee /proc/sys/vm/swappiness 2>/dev/null || true
+          # cgroup v2 / v1 swap caps are often 0 on hosted runners; try raising.
+          if [ -f /sys/fs/cgroup/memory.swap.max ]; then
+            echo max | sudo tee /sys/fs/cgroup/memory.swap.max 2>/dev/null || true
+          fi
+          if [ -f /sys/fs/cgroup/memory/memory.memsw.limit_in_bytes ]; then
+            echo 17179869184 | sudo tee /sys/fs/cgroup/memory/memory.memsw.limit_in_bytes 2>/dev/null || true
+          fi
+
           free -h
           swapon --show || true
 
@@ -246,6 +267,22 @@ jobs:
           find "$CCACHE_DIR" -name '*.lock' -delete 2>/dev/null || true
           timeout 120 ccache -M 5G || echo "WARNING: ccache -M timed out; continuing"
           echo "ccache restored: ${{ steps.ccache-restore.outputs.cache-hit }}"
+
+          # AOSP kernel command was seen as: make -j2 -j$(nproc --all) ...
+          # GNU make uses the LAST -j, so forcing nproc=1 turns that into -j1.
+          # This kills nested parallel makes that still spike memory.
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\necho 1\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          export PATH="$HOME/bin:$PATH"
+          hash -r
+          echo "nproc forced to: $(nproc --all)"
+
+          echo "== memory before build =="
+          free -h
+          cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true
+          df -h
+
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
 
@@ -300,10 +337,10 @@ jobs:
           timeout 30 /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || echo "WARNING: a64 ccache probe timed out"
           timeout 30 /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || echo "WARNING: a32 ccache probe timed out"
 
-          # OOM hit at ~10400/76809 with -j2 on the 7GB runner. Use -j1:
-          # slower per command, but no concurrent memory spike. ccache covers
-          # the repeat cost on later runs.
-          mka bacon -j1 || m bacon -j1
+          # Single attempt only: no fallback loop that silently restarts at 0%.
+          # All nested makes are forced to -j1 by the nproc wrapper above.
+          # If this still dies, the log will show one clean failure point.
+          mka bacon -j1
 
       - name: Collect artifacts
         if: always()
