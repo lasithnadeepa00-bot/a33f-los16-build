@@ -82,6 +82,48 @@ jobs:
           cd ~/android/los16
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
+      - name: Patch kernel 3.10 Makefile (CI diagnostics + CRLF guard)
+        run: |
+          cd ~/android/los16
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path('kernel/oppo/msm8939/Makefile')
+          b = p.read_bytes()
+          # Normalize line endings defensively (hidden CR can confuse make parsing).
+          nb = b.replace(b'\r\n', b'\n')
+          if nb != b:
+              p.write_bytes(nb)
+              print('normalized CRLF -> LF')
+          else:
+              print('line endings already LF')
+
+          s = p.read_text()
+          # Show the exact failing area for CI logs.
+          lines = s.splitlines()
+          for i in range(790, 825):
+              if i < len(lines):
+                  print(f'{i+1}: {lines[i]}')
+
+          # Defensive: ensure the vmlinux rule line is exactly as expected.
+          m = re.search(r'(?m)^vmlinux:\s+scripts/link-vmlinux\.sh .*$', s)
+          if m:
+              print('VMLINUX_RULE=' + m.group(0))
+              # If rule contains unexpected duplicate colons/targets, rewrite it.
+              expected = 'vmlinux: scripts/link-vmlinux.sh $(vmlinux-deps) FORCE'
+              if m.group(0) != expected:
+                  print('rewriting unexpected vmlinux rule variant')
+                  s = s[:m.start()] + expected + s[m.end():]
+                  p.write_text(s)
+          else:
+              print('WARNING: vmlinux rule not found')
+
+          # Extra debug: print KBUILD_LDS / vmlinux-deps definitions.
+          for name in ('KBUILD_LDS', 'vmlinux-deps', 'KBUILD_VMLINUX_INIT', 'KBUILD_VMLINUX_MAIN'):
+              mm = re.search(r'(?m)^(?:export\s+)?' + re.escape(name) + r'\s*[:+]?=.*$', s)
+              if mm:
+                  print('DEF ' + mm.group(0))
+          PY
+
       - name: Set up Python for legacy LOS 16 build tools
         run: |
           # LOS 16 host tools (merge-event-log-tags.py, event_log_tags.py, ...)
