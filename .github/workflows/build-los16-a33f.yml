@@ -213,12 +213,26 @@ jobs:
 
           echo "[6/6] toolchain setup done"
 
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: los16-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            los16-ccache-${{ github.ref_name }}-
+            los16-ccache-
+
       - name: Build
         run: |
           cd ~/android/los16
           export USE_CCACHE=1
           export CCACHE_DIR=$HOME/.ccache
-          timeout 60 ccache -M 10G || echo "WARNING: ccache -M timed out; continuing"
+          mkdir -p "$CCACHE_DIR"
+          # Remove stale locks left by a previously killed ccache process.
+          find "$CCACHE_DIR" -name '*.lock' -delete 2>/dev/null || true
+          timeout 120 ccache -M 5G || echo "WARNING: ccache -M timed out; continuing"
+          echo "ccache restored: ${{ steps.ccache-restore.outputs.cache-hit }}"
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
 
@@ -289,3 +303,10 @@ jobs:
           name: los16-a33f-output
           path: ~/out/*
           if-no-files-found: warn
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: los16-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
