@@ -204,6 +204,59 @@ jobs:
           ldd "$HOME/bin/make" || true
           "$HOME/bin/make" --version | head -1 | grep -q "4.2.1"
 
+      - name: Fix kernel toolchains (A33f arm64/arm32)
+        run: |
+          set -e
+          cd ~/android/los16
+          mkdir -p ~/bin
+          echo "== existing gcc prebuilts =="
+          find prebuilts/gcc/linux-x86 -maxdepth 4 -type f \( -name '*-gcc' -o -name '*-gcc-*' \) | sort | head -60 || true
+
+          # LOS kernel build passes CROSS_COMPILE="/usr/bin/ccache aarch64-linux-androidkernel-"
+          # and CROSS_COMPILE_ARM32="arm-linux-androideabi-". Provide those names in PATH.
+          A64_REAL=$(find prebuilts/gcc/linux-x86/aarch64 -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
+          if [ -z "$A64_REAL" ]; then
+            A64_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
+          fi
+          A32_REAL=$(find prebuilts/gcc/linux-x86/arm -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
+          if [ -z "$A32_REAL" ]; then
+            A32_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
+          fi
+
+          echo "A64_REAL=$A64_REAL"
+          echo "A32_REAL=$A32_REAL"
+          test -n "$A64_REAL"
+          test -n "$A32_REAL"
+
+          A64_DIR=$(dirname "$A64_REAL")
+          A32_DIR=$(dirname "$A32_REAL")
+          echo "$A64_DIR" >> $GITHUB_PATH
+          echo "$A32_DIR" >> $GITHUB_PATH
+          export PATH="$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
+
+          # Symlink expected prefix names -> real gcc tools.
+          for real in "$A64_DIR"/aarch64-linux-android-*; do
+            base=$(basename "$real")
+            suf=${base#aarch64-linux-android-}
+            ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
+          done
+          for real in "$A32_DIR"/arm-linux-androideabi-*; do
+            base=$(basename "$real")
+            suf=${base#arm-linux-androideabi-}
+            ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
+          done
+          # Also expose plain prefixed gcc names in ~/bin.
+          ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
+          ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+
+          echo "== resolved toolchains =="
+          command -v aarch64-linux-androidkernel-gcc || true
+          command -v arm-linux-androideabi-gcc || true
+          ls -l "$HOME/bin"/aarch64-linux-androidkernel-gcc "$HOME/bin"/arm-linux-androideabi-gcc || true
+          # sanity: compiler can be executed (some prebuilts are 32-bit; don't fail hard here)
+          "$HOME/bin/aarch64-linux-androidkernel-gcc" --version | head -1 || true
+          "$HOME/bin/arm-linux-androideabi-gcc" --version | head -1 || true
+
       - name: Build
         run: |
           cd ~/android/los16
