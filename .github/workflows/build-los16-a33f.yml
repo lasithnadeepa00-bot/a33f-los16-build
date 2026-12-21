@@ -284,6 +284,35 @@ jobs:
           echo "Using make: $(command -v make)"
           command make --version | head -1
           command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version (need 4.2.1 for kernel 3.10)"; exit 1; }
+
+          # Ensure kernel cross-compilers exist (A33f: arm64 kernel + arm32 compat).
+          mkdir -p "$HOME/bin"
+          A64_REAL=$(find prebuilts/gcc/linux-x86/aarch64 -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
+          [ -z "$A64_REAL" ] && A64_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
+          A32_REAL=$(find prebuilts/gcc/linux-x86/arm -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
+          [ -z "$A32_REAL" ] && A32_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
+          echo "A64_REAL=$A64_REAL"
+          echo "A32_REAL=$A32_REAL"
+          if [ -n "$A64_REAL" ]; then
+            A64_DIR=$(dirname "$A64_REAL"); export PATH="$A64_DIR:$PATH"
+            for real in "$A64_DIR"/aarch64-linux-android-*; do [ -e "$real" ] || continue; base=$(basename "$real"); suf=${base#aarch64-linux-android-}; ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"; done
+            ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
+          fi
+          if [ -n "$A32_REAL" ]; then
+            A32_DIR=$(dirname "$A32_REAL"); export PATH="$A32_DIR:$PATH"
+            for real in "$A32_DIR"/arm-linux-androideabi-*; do [ -e "$real" ] || continue; base=$(basename "$real"); suf=${base#arm-linux-androideabi-}; ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"; done
+            ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+          fi
+          export PATH="$HOME/bin:$PATH"
+          hash -r
+          echo "== kernel toolchains =="
+          command -v aarch64-linux-androidkernel-gcc || true
+          command -v arm-linux-androideabi-gcc || true
+          aarch64-linux-androidkernel-gcc --version | head -1 || true
+          arm-linux-androideabi-gcc --version | head -1 || true
+          command -v aarch64-linux-androidkernel-gcc >/dev/null || { echo "ERROR: missing aarch64-linux-androidkernel-gcc"; exit 1; }
+          command -v arm-linux-androideabi-gcc >/dev/null || { echo "ERROR: missing arm-linux-androideabi-gcc"; exit 1; }
+
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
       - name: Collect artifacts
