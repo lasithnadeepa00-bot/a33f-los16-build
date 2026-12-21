@@ -41,7 +41,7 @@ jobs:
           sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev \
             gcc-multilib g++-multilib libc6-dev-i386 libncurses5 lib32ncurses5-dev x11proto-core-dev \
             libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python3 rsync \
-            libssl-dev bc ccache
+            libssl-dev bc ccache file
 
       - name: Install repo tool
         run: |
@@ -82,86 +82,9 @@ jobs:
           cd ~/android/los16
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
-      - name: Patch kernel 3.10 Makefile (CI diagnostics + CRLF guard)
-        run: |
-          cd ~/android/los16
-          python3 - <<'PY'
-          import pathlib, re
-          p = pathlib.Path('kernel/oppo/msm8939/Makefile')
-          b = p.read_bytes()
-          # Normalize line endings defensively (hidden CR can confuse make parsing).
-          nb = b.replace(b'\r\n', b'\n')
-          if nb != b:
-              p.write_bytes(nb)
-              print('normalized CRLF -> LF')
-          else:
-              print('line endings already LF')
-
-          s = p.read_text()
-          # Show the exact failing area for CI logs.
-          lines = s.splitlines()
-          for i in range(790, 825):
-              if i < len(lines):
-                  print(f'{i+1}: {lines[i]}')
-
-          # Defensive: ensure the vmlinux rule line is exactly as expected.
-          m = re.search(r'(?m)^vmlinux:\s+scripts/link-vmlinux\.sh .*$', s)
-          if m:
-              print('VMLINUX_RULE=' + m.group(0))
-              # If rule contains unexpected duplicate colons/targets, rewrite it.
-              expected = 'vmlinux: scripts/link-vmlinux.sh $(vmlinux-deps) FORCE'
-              if m.group(0) != expected:
-                  print('rewriting unexpected vmlinux rule variant')
-                  s = s[:m.start()] + expected + s[m.end():]
-                  p.write_text(s)
-          else:
-              print('WARNING: vmlinux rule not found')
-
-          # Extra debug: print KBUILD_LDS / vmlinux-deps definitions.
-          for name in ('KBUILD_LDS', 'vmlinux-deps', 'KBUILD_VMLINUX_INIT', 'KBUILD_VMLINUX_MAIN'):
-              mm = re.search(r'(?m)^(?:export\s+)?' + re.escape(name) + r'\s*[:+]?=.*$', s)
-              if mm:
-                  print('DEF ' + mm.group(0))
-
-          # Inject parse-time debug to reveal which expanded token contains ':'.
-          marker = '# A33F-DEBUG-BEGIN'
-          if marker not in s:
-              dbg = r'''
-          # A33F-DEBUG-BEGIN
-          $(info A33FDBG srctree=[$(srctree)])
-          $(info A33FDBG objtree=[$(objtree)])
-          $(info A33FDBG SRCARCH=[$(SRCARCH)])
-          $(info A33FDBG ARCH=[$(ARCH)])
-          $(info A33FDBG KBUILD_LDS=[$(KBUILD_LDS)])
-          $(info A33FDBG head-y=[$(head-y)])
-          $(info A33FDBG init-y=[$(init-y)])
-          $(info A33FDBG core-y=[$(core-y)])
-          $(info A33FDBG libs-y=[$(libs-y)])
-          $(info A33FDBG drivers-y=[$(drivers-y)])
-          $(info A33FDBG net-y=[$(net-y)])
-          $(info A33FDBG KBUILD_VMLINUX_INIT=[$(KBUILD_VMLINUX_INIT)])
-          $(info A33FDBG KBUILD_VMLINUX_MAIN=[$(KBUILD_VMLINUX_MAIN)])
-          $(info A33FDBG vmlinux-deps=[$(vmlinux-deps)])
-          $(info A33FDBG vmlinux-dirs=[$(vmlinux-dirs)])
-          # A33F-DEBUG-END
-          '''
-              # Place before the vmlinux rule so vars are already assigned.
-              anchor = 'vmlinux: scripts/link-vmlinux.sh $(vmlinux-deps) FORCE'
-              if anchor in s:
-                  s = s.replace(anchor, dbg + anchor, 1)
-                  p.write_text(s)
-                  print('injected A33F debug block')
-              else:
-                  print('WARNING: could not inject debug block (anchor not found)')
-          else:
-              print('debug block already present')
-          PY
-
       - name: Set up Python for legacy LOS 16 build tools
         run: |
-          # LOS 16 host tools (merge-event-log-tags.py, event_log_tags.py, ...)
-          # are Python 2. On ubuntu-22.04 'python' points to Python 3, so we
-          # install python2 and make 'python' resolve to it for the Build step.
+          # LOS 16 host tools are Python 2. On ubuntu-22.04 'python' points to Python 3.
           if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
              && sudo add-apt-repository -y ppa:deadsnakes/ppa \
              && sudo apt-get update \
@@ -174,16 +97,15 @@ jobs:
             echo "python2 unavailable; falling back to 2to3 conversion"
             cd ~/android/los16
             2to3 -w -n build/make/tools/merge-event-log-tags.py \
-                      build/make/tools/event_log_tags.py || true
+                     build/make/tools/event_log_tags.py || true
             sed -i 's/hashlib\.md5(str)/hashlib.md5(str.encode())/' \
-                   build/make/tools/merge-event-log-tags.py
+                 build/make/tools/merge-event-log-tags.py
           fi
 
       - name: Use compatible make for kernel 3.10
         run: |
-          # Kernel 3.10 (A33f) fails with host make 4.3:
-          # "Makefile:806: *** multiple target patterns. Stop."
-          # Install Ubuntu make 4.2.1 binary and force it system-wide.
+          # Kernel 3.10 fails with host make 4.3 ("multiple target patterns").
+          # Force Ubuntu make 4.2.1 everywhere.
           set -e
           mkdir -p ~/bin
           cd /tmp
@@ -193,69 +115,77 @@ jobs:
           chmod +x "$HOME/bin/make"
           sudo cp -f "$HOME/bin/make" /usr/bin/make
           sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
-          echo "PATH=$HOME/bin:$PATH" >> $GITHUB_ENV
-          echo "== make locations =="
-          command -v make || true
-          ls -l "$HOME/bin/make" /usr/bin/make || true
-          echo "== make versions =="
-          "$HOME/bin/make" --version | head -2 || true
-          /usr/bin/make --version | head -2 || true
-          echo "== ldd =="
-          ldd "$HOME/bin/make" || true
-          "$HOME/bin/make" --version | head -1 | grep -q "4.2.1"
+          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "Using make: $(command -v make)"
+          command make --version | head -1
+          command make --version | head -1 | grep -q "4.2.1"
 
-      - name: Fix kernel toolchains (A33f arm64/arm32)
+      - name: Set up kernel cross-compilers (ABSOLUTE paths)
         run: |
+          # Build passes:
+          #   CROSS_COMPILE="/usr/bin/ccache aarch64-linux-androidkernel-"
+          #   CROSS_COMPILE_ARM32="arm-linux-androideabi-"
+          # ccache resolves the compiler via PATH at *make parse time* too, so the
+          # symlinks MUST have absolute targets (relative ones break in ~/bin).
           set -e
           cd ~/android/los16
-          mkdir -p ~/bin
-          echo "== existing gcc prebuilts =="
-          find prebuilts/gcc/linux-x86 -maxdepth 4 -type f \( -name '*-gcc' -o -name '*-gcc-*' \) | sort | head -60 || true
+          mkdir -p "$HOME/bin"
 
-          # LOS kernel build passes CROSS_COMPILE="/usr/bin/ccache aarch64-linux-androidkernel-"
-          # and CROSS_COMPILE_ARM32="arm-linux-androideabi-". Provide those names in PATH.
-          A64_REAL=$(find prebuilts/gcc/linux-x86/aarch64 -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
+          A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
           if [ -z "$A64_REAL" ]; then
-            A64_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
+            A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
           fi
-          A32_REAL=$(find prebuilts/gcc/linux-x86/arm -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
+          A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
           if [ -z "$A32_REAL" ]; then
-            A32_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
+            A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
           fi
+          test -n "$A64_REAL" || { echo "ERROR: arm64 prebuilt gcc not found"; exit 1; }
+          test -n "$A32_REAL" || { echo "ERROR: arm32 prebuilt gcc not found"; exit 1; }
 
-          echo "A64_REAL=$A64_REAL"
-          echo "A32_REAL=$A32_REAL"
-          test -n "$A64_REAL"
-          test -n "$A32_REAL"
-
+          A64_REAL=$(readlink -f "$A64_REAL")
+          A32_REAL=$(readlink -f "$A32_REAL")
           A64_DIR=$(dirname "$A64_REAL")
           A32_DIR=$(dirname "$A32_REAL")
+          echo "A64_REAL=$A64_REAL"
+          echo "A32_REAL=$A32_REAL"
+
+          echo "$HOME/bin" >> $GITHUB_PATH
           echo "$A64_DIR" >> $GITHUB_PATH
           echo "$A32_DIR" >> $GITHUB_PATH
-          export PATH="$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
+          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
+          hash -r
 
-          # Symlink expected prefix names -> real gcc tools.
+          # All symlink targets are ABSOLUTE.
           for real in "$A64_DIR"/aarch64-linux-android-*; do
+            [ -e "$real" ] || continue
             base=$(basename "$real")
             suf=${base#aarch64-linux-android-}
             ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
+            ln -sf "$real" "$A64_DIR/aarch64-linux-androidkernel-$suf"
+            sudo ln -sf "$real" "/usr/local/bin/aarch64-linux-androidkernel-$suf" 2>/dev/null || true
           done
           for real in "$A32_DIR"/arm-linux-androideabi-*; do
+            [ -e "$real" ] || continue
             base=$(basename "$real")
             suf=${base#arm-linux-androideabi-}
             ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
+            ln -sf "$real" "$A32_DIR/arm-linux-androideabi-$suf"
+            sudo ln -sf "$real" "/usr/local/bin/arm-linux-androideabi-$suf" 2>/dev/null || true
           done
-          # Also expose plain prefixed gcc names in ~/bin.
           ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
+          ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc"
           ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+          ln -sf "$A32_REAL" "$A32_DIR/arm-linux-androideabi-gcc"
+          sudo ln -sf "$A64_REAL" /usr/local/bin/aarch64-linux-androidkernel-gcc 2>/dev/null || true
+          sudo ln -sf "$A32_REAL" /usr/local/bin/arm-linux-androideabi-gcc 2>/dev/null || true
 
-          echo "== resolved toolchains =="
-          command -v aarch64-linux-androidkernel-gcc || true
-          command -v arm-linux-androideabi-gcc || true
-          ls -l "$HOME/bin"/aarch64-linux-androidkernel-gcc "$HOME/bin"/arm-linux-androideabi-gcc || true
-          # sanity: compiler can be executed (some prebuilts are 32-bit; don't fail hard here)
-          "$HOME/bin/aarch64-linux-androidkernel-gcc" --version | head -1 || true
-          "$HOME/bin/arm-linux-androideabi-gcc" --version | head -1 || true
+          echo "== verify toolchains =="
+          command -v aarch64-linux-androidkernel-gcc
+          command -v arm-linux-androideabi-gcc
+          echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
+          echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
+          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1
+          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1
 
       - name: Build
         run: |
@@ -265,14 +195,36 @@ jobs:
           ccache -M 10G || true
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
-          # envsetup/lunch may prepend AOSP prebuilts (make 4.3) or define a make wrapper.
-          export PATH="$HOME/bin:$PATH"
+
+          # envsetup/lunch prepend AOSP prebuilts and can define a make wrapper.
+          mkdir -p "$HOME/bin"
+          A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
+          [ -z "$A64_REAL" ] && A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
+          A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
+          [ -z "$A32_REAL" ] && A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
+          A64_REAL=$(readlink -f "$A64_REAL")
+          A32_REAL=$(readlink -f "$A32_REAL")
+          A64_DIR=$(dirname "$A64_REAL")
+          A32_DIR=$(dirname "$A32_REAL")
+          ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
+          ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+          for real in "$A64_DIR"/aarch64-linux-android-*; do
+            [ -e "$real" ] || continue
+            base=$(basename "$real"); suf=${base#aarch64-linux-android-}
+            ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
+          done
+          for real in "$A32_DIR"/arm-linux-androideabi-*; do
+            [ -e "$real" ] || continue
+            base=$(basename "$real"); suf=${base#arm-linux-androideabi-}
+            ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
+          done
+
+          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
           hash -r
           unset -f make 2>/dev/null || true
           if [ -x "$HOME/bin/make" ]; then
             sudo cp -f "$HOME/bin/make" /usr/bin/make
             sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
-            # also override AOSP prebuilts make if present
             for p in \
               "$PWD/prebuilts/build-tools/linux-x86/bin/make" \
               "$PWD/prebuilts/build-tools/path/linux-x86/make"; do
@@ -283,61 +235,13 @@ jobs:
           fi
           echo "Using make: $(command -v make)"
           command make --version | head -1
-          command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version (need 4.2.1 for kernel 3.10)"; exit 1; }
+          command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version"; exit 1; }
 
-          # Ensure kernel cross-compilers exist (A33f: arm64 kernel + arm32 compat).
-          mkdir -p "$HOME/bin"
-          A64_REAL=$(find prebuilts/gcc/linux-x86/aarch64 -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
-          [ -z "$A64_REAL" ] && A64_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
-          A32_REAL=$(find prebuilts/gcc/linux-x86/arm -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
-          [ -z "$A32_REAL" ] && A32_REAL=$(find prebuilts/gcc/linux-x86 -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
-          echo "A64_REAL=$A64_REAL"
-          echo "A32_REAL=$A32_REAL"
-          if [ -n "$A64_REAL" ]; then
-            A64_DIR=$(dirname "$A64_REAL"); export PATH="$A64_DIR:$PATH"
-            for real in "$A64_DIR"/aarch64-linux-android-*; do
-              [ -e "$real" ] || continue
-              base=$(basename "$real")
-              suf=${base#aarch64-linux-android-}
-              ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
-              ln -sf "$real" "$A64_DIR/aarch64-linux-androidkernel-$suf" 2>/dev/null || true
-            done
-            ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
-            ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc" 2>/dev/null || true
-          fi
-          if [ -n "$A32_REAL" ]; then
-            A32_DIR=$(dirname "$A32_REAL"); export PATH="$A32_DIR:$PATH"
-            for real in "$A32_DIR"/arm-linux-androideabi-*; do
-              [ -e "$real" ] || continue
-              base=$(basename "$real")
-              suf=${base#arm-linux-androideabi-}
-              ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
-              ln -sf "$real" "$A32_DIR/arm-linux-androideabi-$suf" 2>/dev/null || true
-            done
-            ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
-            ln -sf "$A32_REAL" "$A32_DIR/arm-linux-androideabi-gcc" 2>/dev/null || true
-          fi
-          export PATH="$HOME/bin:$PATH"
-          hash -r
-          echo "== kernel toolchains =="
-          echo "PATH=$PATH"
-          echo "A64_REAL=$A64_REAL"
-          echo "A32_REAL=$A32_REAL"
-          command -v aarch64-linux-androidkernel-gcc || echo "MISSING: aarch64-linux-androidkernel-gcc"
-          command -v arm-linux-androideabi-gcc || echo "MISSING: arm-linux-androideabi-gcc"
-          ls -l "$HOME/bin"/aarch64-linux-androidkernel-*gcc* "$HOME/bin"/arm-linux-androideabi-*gcc* 2>/dev/null | head -20 || true
-          file "$(command -v aarch64-linux-androidkernel-gcc)" 2>&1 || true
-          file "$(command -v arm-linux-androideabi-gcc)" 2>&1 || true
-          file "$A64_REAL" 2>&1 || true
-          file "$A32_REAL" 2>&1 || true
-          # Run actual compilers (must work). If 32-bit prebuilts need libs, fail with clear message.
-          aarch64-linux-androidkernel-gcc --version | head -1 || { echo "ERROR: aarch64-linux-androidkernel-gcc found but cannot execute"; exit 1; }
-          arm-linux-androideabi-gcc --version | head -1 || { echo "ERROR: arm-linux-androideabi-gcc found but cannot execute"; exit 1; }
-          # This is the actual invocation style used by kernel build (ccache prefix).
-          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || { echo "ERROR: ccache cannot invoke aarch64-linux-androidkernel-gcc"; exit 1; }
-          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || { echo "ERROR: ccache cannot invoke arm-linux-androideabi-gcc"; exit 1; }
-          command -v aarch64-linux-androidkernel-gcc >/dev/null || { echo "ERROR: missing aarch64-linux-androidkernel-gcc"; exit 1; }
-          command -v arm-linux-androideabi-gcc >/dev/null || { echo "ERROR: missing arm-linux-androideabi-gcc"; exit 1; }
+          echo "== final kernel toolchain check =="
+          echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
+          echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
+          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1
+          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1
 
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
