@@ -306,10 +306,17 @@ jobs:
           export PATH="$HOME/bin:$PATH"
           hash -r
           echo "== kernel toolchains =="
+          echo "PATH=$PATH"
           command -v aarch64-linux-androidkernel-gcc || true
           command -v arm-linux-androideabi-gcc || true
+          ls -l "$HOME/bin"/aarch64-linux-androidkernel-*gcc* "$HOME/bin"/arm-linux-androideabi-*gcc* 2>/dev/null | head -20 || true
+          file "$(command -v aarch64-linux-androidkernel-gcc)" || true
+          file "$(command -v arm-linux-androideabi-gcc)" || true
           aarch64-linux-androidkernel-gcc --version | head -1 || true
           arm-linux-androideabi-gcc --version | head -1 || true
+          # This is the actual invocation style used by kernel build (ccache prefix).
+          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || true
+          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || true
           command -v aarch64-linux-androidkernel-gcc >/dev/null || { echo "ERROR: missing aarch64-linux-androidkernel-gcc"; exit 1; }
           command -v arm-linux-androideabi-gcc >/dev/null || { echo "ERROR: missing arm-linux-androideabi-gcc"; exit 1; }
 
