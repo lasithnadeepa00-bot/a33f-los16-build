@@ -295,13 +295,27 @@ jobs:
           echo "A32_REAL=$A32_REAL"
           if [ -n "$A64_REAL" ]; then
             A64_DIR=$(dirname "$A64_REAL"); export PATH="$A64_DIR:$PATH"
-            for real in "$A64_DIR"/aarch64-linux-android-*; do [ -e "$real" ] || continue; base=$(basename "$real"); suf=${base#aarch64-linux-android-}; ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"; done
+            for real in "$A64_DIR"/aarch64-linux-android-*; do
+              [ -e "$real" ] || continue
+              base=$(basename "$real")
+              suf=${base#aarch64-linux-android-}
+              ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              ln -sf "$real" "$A64_DIR/aarch64-linux-androidkernel-$suf" 2>/dev/null || true
+            done
             ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
+            ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc" 2>/dev/null || true
           fi
           if [ -n "$A32_REAL" ]; then
             A32_DIR=$(dirname "$A32_REAL"); export PATH="$A32_DIR:$PATH"
-            for real in "$A32_DIR"/arm-linux-androideabi-*; do [ -e "$real" ] || continue; base=$(basename "$real"); suf=${base#arm-linux-androideabi-}; ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"; done
+            for real in "$A32_DIR"/arm-linux-androideabi-*; do
+              [ -e "$real" ] || continue
+              base=$(basename "$real")
+              suf=${base#arm-linux-androideabi-}
+              ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
+              ln -sf "$real" "$A32_DIR/arm-linux-androideabi-$suf" 2>/dev/null || true
+            done
             ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
+            ln -sf "$A32_REAL" "$A32_DIR/arm-linux-androideabi-gcc" 2>/dev/null || true
           fi
           export PATH="$HOME/bin:$PATH"
           hash -r
