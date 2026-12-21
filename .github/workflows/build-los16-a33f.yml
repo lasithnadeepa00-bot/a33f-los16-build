@@ -35,6 +35,19 @@ jobs:
           sudo docker image prune -af || true
           df -h
 
+      - name: Add swap (prevent OOM)
+        run: |
+          # GitHub runners have ~7GB RAM. LOS16 host compiles can spike hard.
+          set -e
+          if [ ! -f /swapfile ]; then
+            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+          fi
+          sudo swapon /swapfile || true
+          free -h
+          swapon --show || true
+
       - name: Install build deps
         run: |
           sudo apt-get update
@@ -287,7 +300,10 @@ jobs:
           timeout 30 /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || echo "WARNING: a64 ccache probe timed out"
           timeout 30 /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || echo "WARNING: a32 ccache probe timed out"
 
-          mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
+          # OOM hit at ~10400/76809 with -j2 on the 7GB runner. Use -j1:
+          # slower per command, but no concurrent memory spike. ccache covers
+          # the repeat cost on later runs.
+          mka bacon -j1 || m bacon -j1
 
       - name: Collect artifacts
         if: always()
