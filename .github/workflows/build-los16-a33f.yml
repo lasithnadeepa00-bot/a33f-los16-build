@@ -84,7 +84,7 @@ jobs:
 
       - name: Patch kernel Makefile (filter broken LIBGCC)
         run: |
-          # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) ... -print-libgcc-file-name)
+          # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)
           # If CC fails at parse time, ccache error text (with ':') leaks into
           # libs-y -> vmlinux-deps -> "multiple target patterns" at Makefile:806.
           # Only keep a real .a path; otherwise set empty (no colon/leak into deps).
@@ -162,34 +162,22 @@ jobs:
           command make --version | head -1
           command make --version | head -1 | grep -q "4.2.1"
 
-      - name: Set up kernel cross-compilers (ABSOLUTE paths)
+      - name: Set up kernel cross-compilers (fast, no sudo)
         run: |
-          # Build passes:
-          #   CROSS_COMPILE="/usr/bin/ccache aarch64-linux-androidkernel-"
-          #   CROSS_COMPILE_ARM32="arm-linux-androideabi-"
-          # ccache resolves the compiler via PATH at *make parse time* too, so the
-          # symlinks MUST have absolute targets (relative ones break in ~/bin).
+          # Keep this step FAST. No sudo, no unbounded find, no ccache probes.
           set -e
           cd ~/android/los16
           mkdir -p "$HOME/bin"
 
-          A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
-          if [ -z "$A64_REAL" ]; then
-            A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
-          fi
-          A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
-          if [ -z "$A32_REAL" ]; then
-            A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
-          fi
-          test -n "$A64_REAL" || { echo "ERROR: arm64 prebuilt gcc not found"; exit 1; }
-          test -n "$A32_REAL" || { echo "ERROR: arm32 prebuilt gcc not found"; exit 1; }
-
-          A64_REAL=$(readlink -f "$A64_REAL")
-          A32_REAL=$(readlink -f "$A32_REAL")
-          A64_DIR=$(dirname "$A64_REAL")
-          A32_DIR=$(dirname "$A32_REAL")
-          echo "A64_REAL=$A64_REAL"
-          echo "A32_REAL=$A32_REAL"
+          echo "[1/6] locating toolchains (bounded)"
+          A64_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -maxdepth 3 -type f -name 'aarch64-linux-android-gcc' -print -quit 2>/dev/null || true)
+          A32_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -maxdepth 3 -type f -name 'arm-linux-androideabi-gcc' -print -quit 2>/dev/null || true)
+          echo "[1/6] A64_BIN=$A64_BIN"
+          echo "[1/6] A32_BIN=$A32_BIN"
+          test -n "$A64_BIN" || { echo "ERROR: arm64 gcc not found"; exit 1; }
+          test -n "$A32_BIN" || { echo "ERROR: arm32 gcc not found"; exit 1; }
+          A64_DIR=$(dirname "$A64_BIN")
+          A32_DIR=$(dirname "$A32_BIN")
 
           echo "$HOME/bin" >> $GITHUB_PATH
           echo "$A64_DIR" >> $GITHUB_PATH
@@ -197,103 +185,66 @@ jobs:
           export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
           hash -r
 
-          # All symlink targets are ABSOLUTE.
-          for real in "$A64_DIR"/aarch64-linux-android-*; do
-            [ -e "$real" ] || continue
-            base=$(basename "$real")
-            suf=${base#aarch64-linux-android-}
-            ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
-            ln -sf "$real" "$A64_DIR/aarch64-linux-androidkernel-$suf"
-            sudo ln -sf "$real" "/usr/local/bin/aarch64-linux-androidkernel-$suf" 2>/dev/null || true
-          done
-          for real in "$A32_DIR"/arm-linux-androideabi-*; do
-            [ -e "$real" ] || continue
-            base=$(basename "$real")
-            # Name is already correct (arm-linux-androideabi-*); no A32_DIR symlink needed.
-            ln -sf "$real" "$HOME/bin/$base" 2>/dev/null || true
-            sudo ln -sf "$real" "/usr/local/bin/$base" 2>/dev/null || true
-          done
-          ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
-          ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc"
-          ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
-          # A32_REAL is already named arm-linux-androideabi-gcc in A32_DIR; do not re-link it there.
-          sudo ln -sf "$A64_REAL" /usr/local/bin/aarch64-linux-androidkernel-gcc 2>/dev/null || true
-          sudo ln -sf "$A32_REAL" /usr/local/bin/arm-linux-androideabi-gcc 2>/dev/null || true
-
-          # AOSP ships *-androidkernel-* as Python wrappers that exec
-          # "real-<name>" from their own directory. Our symlinks break that
-          # lookup -> FileNotFoundError: os.execv(self.argv0,...).
-          # Replace them with plain shell wrappers calling the real binaries.
+          echo "[2/6] writing plain shell wrappers (no AOSP Python wrapper)"
           for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
-            a64=$(find "$A64_DIR" -maxdepth 1 -type f -name "aarch64-linux-android-$suf" | head -1 || true)
-            a32=$(find "$A32_DIR" -maxdepth 1 -type f -name "arm-linux-androideabi-$suf" | head -1 || true)
-            if [ -n "$a64" ]; then
-              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a64" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+            if [ -f "$A64_DIR/aarch64-linux-android-$suf" ]; then
+              rm -f "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A64_DIR/aarch64-linux-android-$suf" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
               chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
-              ln -sf "$a64" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+              ln -sf "$A64_DIR/aarch64-linux-android-$suf" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
             fi
-            if [ -n "$a32" ]; then
-              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a32" > "$HOME/bin/arm-linux-androideabi-$suf"
+            if [ -f "$A32_DIR/arm-linux-androideabi-$suf" ]; then
+              rm -f "$HOME/bin/arm-linux-androideabi-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A32_DIR/arm-linux-androideabi-$suf" > "$HOME/bin/arm-linux-androideabi-$suf"
               chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
             fi
           done
-          echo "== gcc wrapper (must be shell, not Python) =="
+
+          echo "[3/6] wrapper head:"
           head -2 "$HOME/bin/aarch64-linux-androidkernel-gcc"
 
-          echo "== verify toolchains =="
+          echo "[4/6] command -v:"
           command -v aarch64-linux-androidkernel-gcc
           command -v arm-linux-androideabi-gcc
-          echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
-          echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
-          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1
-          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1
+
+          echo "[5/6] compiler versions (timeout 30s each)"
+          timeout 30 "$HOME/bin/aarch64-linux-androidkernel-gcc" --version | head -1 || echo "WARNING: a64 gcc --version failed"
+          timeout 30 "$HOME/bin/arm-linux-androideabi-gcc" --version | head -1 || echo "WARNING: a32 gcc --version failed"
+
+          echo "[6/6] toolchain setup done"
 
       - name: Build
         run: |
           cd ~/android/los16
           export USE_CCACHE=1
           export CCACHE_DIR=$HOME/.ccache
-          ccache -M 10G || true
+          timeout 60 ccache -M 10G || echo "WARNING: ccache -M timed out; continuing"
           source build/envsetup.sh
           lunch "${{ inputs.device }}"
 
-          # envsetup/lunch prepend AOSP prebuilts and can define a make wrapper.
+          # envsetup/lunch can prepend AOSP prebuilts and define a make wrapper.
+          # Re-assert our plain shell wrappers SAFELY: rm -f first so printf can
+          # never follow a symlink and overwrite the real compiler binary.
           mkdir -p "$HOME/bin"
-          A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -type f -name 'aarch64-linux-android-gcc' | head -1 || true)
-          [ -z "$A64_REAL" ] && A64_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'aarch64-linux-*-gcc' | head -1 || true)
-          A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -type f -name 'arm-linux-androideabi-gcc' | head -1 || true)
-          [ -z "$A32_REAL" ] && A32_REAL=$(find "$PWD/prebuilts/gcc/linux-x86" -type f -name 'arm-linux-androideabi*-gcc' | head -1 || true)
-          A64_REAL=$(readlink -f "$A64_REAL")
-          A32_REAL=$(readlink -f "$A32_REAL")
-          A64_DIR=$(dirname "$A64_REAL")
-          A32_DIR=$(dirname "$A32_REAL")
-          ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
-          ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
-          for real in "$A64_DIR"/aarch64-linux-android-*; do
-            [ -e "$real" ] || continue
-            base=$(basename "$real"); suf=${base#aarch64-linux-android-}
-            ln -sf "$real" "$HOME/bin/aarch64-linux-androidkernel-$suf"
-          done
-          for real in "$A32_DIR"/arm-linux-androideabi-*; do
-            [ -e "$real" ] || continue
-            base=$(basename "$real"); suf=${base#arm-linux-androideabi-}
-            ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
-          done
-
-          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
+          A64_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -maxdepth 3 -type f -name 'aarch64-linux-android-gcc' -print -quit 2>/dev/null || true)
+          A32_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -maxdepth 3 -type f -name 'arm-linux-androideabi-gcc' -print -quit 2>/dev/null || true)
+          test -n "$A64_BIN" || { echo "ERROR: arm64 gcc not found"; exit 1; }
+          test -n "$A32_BIN" || { echo "ERROR: arm32 gcc not found"; exit 1; }
+          A64_DIR=$(dirname "$A64_BIN")
+          A32_DIR=$(dirname "$A32_BIN")
+          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
           hash -r
 
-          # Re-assert shell wrappers after lunch (envsetup may touch ~/bin).
           for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
-            a64=$(find "$A64_DIR" -maxdepth 1 -type f -name "aarch64-linux-android-$suf" | head -1 || true)
-            a32=$(find "$A32_DIR" -maxdepth 1 -type f -name "arm-linux-androideabi-$suf" | head -1 || true)
-            if [ -n "$a64" ]; then
-              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a64" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+            if [ -f "$A64_DIR/aarch64-linux-android-$suf" ]; then
+              rm -f "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A64_DIR/aarch64-linux-android-$suf" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
               chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
-              ln -sf "$a64" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+              ln -sf "$A64_DIR/aarch64-linux-android-$suf" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
             fi
-            if [ -n "$a32" ]; then
-              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a32" > "$HOME/bin/arm-linux-androideabi-$suf"
+            if [ -f "$A32_DIR/arm-linux-androideabi-$suf" ]; then
+              rm -f "$HOME/bin/arm-linux-androideabi-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A32_DIR/arm-linux-androideabi-$suf" > "$HOME/bin/arm-linux-androideabi-$suf"
               chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
             fi
           done
@@ -319,8 +270,8 @@ jobs:
           echo "== final kernel toolchain check =="
           echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
           echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
-          /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1
-          /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1
+          timeout 30 /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || echo "WARNING: a64 ccache probe timed out"
+          timeout 30 /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || echo "WARNING: a32 ccache probe timed out"
 
           mka bacon -j"$(nproc --all)" || m bacon -j"$(nproc --all)"
 
