@@ -220,6 +220,26 @@ jobs:
           sudo ln -sf "$A64_REAL" /usr/local/bin/aarch64-linux-androidkernel-gcc 2>/dev/null || true
           sudo ln -sf "$A32_REAL" /usr/local/bin/arm-linux-androideabi-gcc 2>/dev/null || true
 
+          # AOSP ships *-androidkernel-* as Python wrappers that exec
+          # "real-<name>" from their own directory. Our symlinks break that
+          # lookup -> FileNotFoundError: os.execv(self.argv0,...).
+          # Replace them with plain shell wrappers calling the real binaries.
+          for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
+            a64=$(find "$A64_DIR" -maxdepth 1 -type f -name "aarch64-linux-android-$suf" | head -1 || true)
+            a32=$(find "$A32_DIR" -maxdepth 1 -type f -name "arm-linux-androideabi-$suf" | head -1 || true)
+            if [ -n "$a64" ]; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a64" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              ln -sf "$a64" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+            fi
+            if [ -n "$a32" ]; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a32" > "$HOME/bin/arm-linux-androideabi-$suf"
+              chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
+            fi
+          done
+          echo "== gcc wrapper (must be shell, not Python) =="
+          head -2 "$HOME/bin/aarch64-linux-androidkernel-gcc"
+
           echo "== verify toolchains =="
           command -v aarch64-linux-androidkernel-gcc
           command -v arm-linux-androideabi-gcc
@@ -262,6 +282,24 @@ jobs:
 
           export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$HOME/bin:$PATH"
           hash -r
+
+          # Re-assert shell wrappers after lunch (envsetup may touch ~/bin).
+          for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
+            a64=$(find "$A64_DIR" -maxdepth 1 -type f -name "aarch64-linux-android-$suf" | head -1 || true)
+            a32=$(find "$A32_DIR" -maxdepth 1 -type f -name "arm-linux-androideabi-$suf" | head -1 || true)
+            if [ -n "$a64" ]; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a64" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              ln -sf "$a64" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+            fi
+            if [ -n "$a32" ]; then
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$a32" > "$HOME/bin/arm-linux-androideabi-$suf"
+              chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
+            fi
+          done
+          echo "== final gcc wrapper (must be shell) =="
+          head -2 "$HOME/bin/aarch64-linux-androidkernel-gcc"
+
           unset -f make 2>/dev/null || true
           if [ -x "$HOME/bin/make" ]; then
             sudo cp -f "$HOME/bin/make" /usr/bin/make
