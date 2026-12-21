@@ -167,15 +167,14 @@ jobs:
           for real in "$A32_DIR"/arm-linux-androideabi-*; do
             [ -e "$real" ] || continue
             base=$(basename "$real")
-            suf=${base#arm-linux-androideabi-}
-            ln -sf "$real" "$HOME/bin/arm-linux-androideabi-$suf"
-            ln -sf "$real" "$A32_DIR/arm-linux-androideabi-$suf"
-            sudo ln -sf "$real" "/usr/local/bin/arm-linux-androideabi-$suf" 2>/dev/null || true
+            # Name is already correct (arm-linux-androideabi-*); no A32_DIR symlink needed.
+            ln -sf "$real" "$HOME/bin/$base" 2>/dev/null || true
+            sudo ln -sf "$real" "/usr/local/bin/$base" 2>/dev/null || true
           done
           ln -sf "$A64_REAL" "$HOME/bin/aarch64-linux-androidkernel-gcc"
           ln -sf "$A64_REAL" "$A64_DIR/aarch64-linux-androidkernel-gcc"
           ln -sf "$A32_REAL" "$HOME/bin/arm-linux-androideabi-gcc"
-          ln -sf "$A32_REAL" "$A32_DIR/arm-linux-androideabi-gcc"
+          # A32_REAL is already named arm-linux-androideabi-gcc in A32_DIR; do not re-link it there.
           sudo ln -sf "$A64_REAL" /usr/local/bin/aarch64-linux-androidkernel-gcc 2>/dev/null || true
           sudo ln -sf "$A32_REAL" /usr/local/bin/arm-linux-androideabi-gcc 2>/dev/null || true
 
