@@ -33,8 +33,22 @@ jobs:
 
       - name: Free disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          set -e
+          echo "== before cleanup =="
+          df -h
+          # Hosted runners have a lot of preinstalled SDKs we don't need.
+          # LOS16 source+out can exceed the remaining root-disk space.
+          sudo rm -rf /usr/share/dotnet \
+                      /opt/ghc \
+                      /usr/local/lib/android \
+                      /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell \
+                      /usr/share/swift \
+                      /usr/local/.ghcup \
+                      /usr/lib/jvm || true
           sudo docker image prune -af || true
+          sudo apt-get clean || true
+          echo "== after cleanup =="
           df -h
 
       - name: Add swap (prevent OOM)
@@ -43,12 +57,38 @@ jobs:
           set -e
           # On self-hosted WSL2 the host swap (from .wslconfig) may already be
           # enough. Never let an optional swap tweak abort the whole job.
-          if [ ! -f /swapfile ]; then
-            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 || true
-            sudo chmod 600 /swapfile || true
-            sudo mkswap /swapfile || true
+
+          # Prefer /mnt for a disk-backed swapfile: on GitHub-hosted runners /mnt
+          # is often a separate, larger volume, so we don't eat the root
+          # filesystem (which also holds ~/android/los16 source + out).
+          # Do NOT use /mnt on WSL2 (it can be a Windows drvfs mount like /mnt/c).
+          SWAPFILE=/swapfile
+          if [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
+            MNT_FS=$(findmnt -n -o FSTYPE /mnt 2>/dev/null || true)
+            if [ "$MNT_FS" != "drvfs" ] && [ "$MNT_FS" != "9p" ] && [ "$MNT_FS" != "none" ]; then
+              SWAPFILE=/mnt/swapfile
+            else
+              echo "NOTE: /mnt is $MNT_FS; not using it for swapfile"
+            fi
           fi
-          sudo swapon /swapfile || true
+          echo "swapfile target: $SWAPFILE"
+          df -h / /mnt 2>/dev/null || true
+
+          if [ ! -f "$SWAPFILE" ]; then
+            # 8G helps OOM, but only create it when there is clearly room.
+            AVAIL_KB=$(df -Pk "$(dirname "$SWAPFILE")" | awk 'NR==2 {print $4}')
+            echo "available KB at $(dirname "$SWAPFILE"): ${AVAIL_KB:-unknown}"
+            if [ -n "${AVAIL_KB:-}" ] && [ "$AVAIL_KB" -lt 10000000 ]; then
+              echo "WARN: <10GB free on $(dirname "$SWAPFILE"); skipping disk swapfile to avoid filling disk"
+            else
+              sudo fallocate -l 8G "$SWAPFILE" || sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=8192 || true
+              sudo chmod 600 "$SWAPFILE" || true
+              sudo mkswap "$SWAPFILE" || true
+            fi
+          fi
+          if [ -f "$SWAPFILE" ]; then
+            sudo swapon "$SWAPFILE" || true
+          fi
 
           # Extra compressed swap in RAM: no disk cost, helps memory spikes.
           sudo modprobe zram num_devices=1 2>/dev/null || true
@@ -75,6 +115,7 @@ jobs:
 
           free -h
           swapon --show || true
+          df -h / /mnt 2>/dev/null || true
 
       - name: Install build deps
         run: |
@@ -285,7 +326,7 @@ jobs:
               echo "--- build tail (last 12) ---"
               tail -n 12 "$LOG" 2>/dev/null || true
               free -h
-              df -h "$PWD" | tail -1
+              df -h / /mnt "$PWD" 2>/dev/null | awk 'NR==1 || !seen[$0]++'
               ps -eo pid,rss,comm --sort=-rss | head -8
               sleep 60
             done
