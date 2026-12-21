@@ -41,18 +41,20 @@ jobs:
         run: |
           # GitHub runners have ~7GB RAM. LOS16 host compiles can spike hard.
           set -e
+          # On self-hosted WSL2 the host swap (from .wslconfig) may already be
+          # enough. Never let an optional swap tweak abort the whole job.
           if [ ! -f /swapfile ]; then
-            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
-            sudo chmod 600 /swapfile
-            sudo mkswap /swapfile
+            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 || true
+            sudo chmod 600 /swapfile || true
+            sudo mkswap /swapfile || true
           fi
           sudo swapon /swapfile || true
 
           # Extra compressed swap in RAM: no disk cost, helps memory spikes.
           sudo modprobe zram num_devices=1 2>/dev/null || true
           if [ -e /sys/block/zram0/disksize ]; then
-            echo 8G | sudo tee /sys/block/zram0/disksize
-            sudo mkswap /dev/zram0
+            echo 8G | sudo tee /sys/block/zram0/disksize || true
+            sudo mkswap /dev/zram0 || true
             sudo swapon /dev/zram0 -p 100 || true
           fi
 
@@ -265,9 +267,30 @@ jobs:
       - name: Build
         run: |
           cd ~/android/los16
+          # Keep the noisy ninja output in a FILE, not in the step console.
+          # GitHub truncates huge step logs, so instead we print only a fresh
+          # tail every 60s (and the full file goes out as an artifact).
+          LOG="$PWD/build_los16.log"
+          : > "$LOG"
+
           # Always dump memory state if this step dies, so we finally see which
           # process the OOM killer took out (no guesswork next run).
-          trap 'rc=$?; echo "=== BUILD EXIT $rc ==="; free -h; echo "== memory.events =="; cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || true; echo "== top RSS =="; ps -eo pid,rss,comm --sort=-rss | head -20' EXIT
+          trap 'rc=$?; kill "$MONITOR_PID" 2>/dev/null || true; echo "=== BUILD EXIT $rc ==="; echo "== last build lines =="; tail -n 40 "$LOG" 2>/dev/null || true; free -h; echo "== memory.events =="; cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || true; echo "== top RSS =="; ps -eo pid,rss,comm --sort=-rss | head -20' EXIT
+
+          # Live monitor: print a fresh build tail + memory / disk / top
+          # processes every 60s. Console stays small, so it never truncates.
+          (
+            while true; do
+              echo "=== MONITOR $(date -u +%H:%M:%S) ==="
+              echo "--- build tail (last 12) ---"
+              tail -n 12 "$LOG" 2>/dev/null || true
+              free -h
+              df -h "$PWD" | tail -1
+              ps -eo pid,rss,comm --sort=-rss | head -8
+              sleep 60
+            done
+          ) &
+          MONITOR_PID=$!
 
           export USE_CCACHE=1
           export CCACHE_DIR=$HOME/.ccache
@@ -357,18 +380,21 @@ jobs:
           # Unknown/absent targets on LOS16 are harmless (logged and skipped).
           for target in api-stubs-docs system-api-stubs-docs test-api-stubs-docs hiddenapi-lists-docs; do
             echo "=== prebuild $target ==="
-            mka "$target" -j1 || echo "WARN: $target unavailable/failed; continuing"
+            mka "$target" -j1 >> "$LOG" 2>&1 || echo "WARN: $target unavailable/failed; continuing (see $LOG)"
           done
 
           # Single attempt only: no fallback loop that silently restarts at 0%.
           # All nested makes are forced to -j1 by the nproc wrapper above.
+          # Full ninja output goes to $LOG; console shows only the 60s tail.
           # If this still dies, the EXIT trap dumps the culprit process.
-          mka bacon -j1
+          mka bacon -j1 >> "$LOG" 2>&1
+          echo "=== build command finished; full log: $LOG ==="
 
       - name: Collect artifacts
         if: always()
         run: |
           mkdir -p ~/out
+          cp -v ~/android/los16/build_los16.log ~/out/ 2>/dev/null || true
           find ~/android/los16/out/target/product -maxdepth 3 -type f \( -name "lineage-*.zip" -o -name "boot.img" -o -name "recovery.img" -o -name "system.img" \) -exec cp -v {} ~/out/ \; || true
           ls -lah ~/out
 
