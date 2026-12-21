@@ -122,6 +122,39 @@ jobs:
               mm = re.search(r'(?m)^(?:export\s+)?' + re.escape(name) + r'\s*[:+]?=.*$', s)
               if mm:
                   print('DEF ' + mm.group(0))
+
+          # Inject parse-time debug to reveal which expanded token contains ':'.
+          marker = '# A33F-DEBUG-BEGIN'
+          if marker not in s:
+              dbg = r'''
+          # A33F-DEBUG-BEGIN
+          $(info A33FDBG srctree=[$(srctree)])
+          $(info A33FDBG objtree=[$(objtree)])
+          $(info A33FDBG SRCARCH=[$(SRCARCH)])
+          $(info A33FDBG ARCH=[$(ARCH)])
+          $(info A33FDBG KBUILD_LDS=[$(KBUILD_LDS)])
+          $(info A33FDBG head-y=[$(head-y)])
+          $(info A33FDBG init-y=[$(init-y)])
+          $(info A33FDBG core-y=[$(core-y)])
+          $(info A33FDBG libs-y=[$(libs-y)])
+          $(info A33FDBG drivers-y=[$(drivers-y)])
+          $(info A33FDBG net-y=[$(net-y)])
+          $(info A33FDBG KBUILD_VMLINUX_INIT=[$(KBUILD_VMLINUX_INIT)])
+          $(info A33FDBG KBUILD_VMLINUX_MAIN=[$(KBUILD_VMLINUX_MAIN)])
+          $(info A33FDBG vmlinux-deps=[$(vmlinux-deps)])
+          $(info A33FDBG vmlinux-dirs=[$(vmlinux-dirs)])
+          # A33F-DEBUG-END
+          '''
+              # Place before the vmlinux rule so vars are already assigned.
+              anchor = 'vmlinux: scripts/link-vmlinux.sh $(vmlinux-deps) FORCE'
+              if anchor in s:
+                  s = s.replace(anchor, dbg + anchor, 1)
+                  p.write_text(s)
+                  print('injected A33F debug block')
+              else:
+                  print('WARNING: could not inject debug block (anchor not found)')
+          else:
+              print('debug block already present')
           PY
 
       - name: Set up Python for legacy LOS 16 build tools
