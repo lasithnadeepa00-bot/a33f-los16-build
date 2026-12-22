@@ -23,7 +23,7 @@ on:
 jobs:
   build:
     # Set repository variable RUNNER_LABEL to a larger runner (e.g. ubuntu-22.04-xlarge)
-    # or "self-hosted" if your GitHub plan includes larger runners. Unset => standard 7GB runner.
+    # if your GitHub plan includes larger runners. Unset => standard 7GB runner.
     runs-on: "${{ vars.RUNNER_LABEL || 'ubuntu-22.04' }}"
     timeout-minutes: 720
 
@@ -209,7 +209,7 @@ jobs:
 
       - name: Patch kernel Makefile (filter broken LIBGCC)
         run: |
-          # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)
+          # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) ... -print-libgcc-file-name)
           # If CC fails at parse time, ccache error text (with ':') leaks into
           # libs-y -> vmlinux-deps -> "multiple target patterns" at Makefile:806.
           # Only keep a real .a path; otherwise set empty (no colon/leak into deps).
@@ -251,23 +251,33 @@ jobs:
 
       - name: Set up Python for legacy LOS 16 build tools
         run: |
-          # LOS 16 host tools are Python 2. On ubuntu-22.04 'python' points to Python 3.
-          if sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
-             && sudo add-apt-repository -y ppa:deadsnakes/ppa \
-             && sudo apt-get update \
-             && sudo apt-get install -y python2; then
-            mkdir -p ~/bin
-            ln -sf /usr/bin/python2 ~/bin/python
-            python --version
-            echo "Using Python 2 for legacy build tools"
-          else
-            echo "python2 unavailable; falling back to 2to3 conversion"
-            cd ~/android/los16
-            2to3 -w -n build/make/tools/merge-event-log-tags.py \
-                     build/make/tools/event_log_tags.py || true
-            sed -i 's/hashlib\.md5(str)/hashlib.md5(str.encode())/' \
-                 build/make/tools/merge-event-log-tags.py
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          # Ubuntu 26.04 has NO python2 (deadsnakes dropped it), and no 'python'
+          # binary at all. AOSP scripts with "#!/usr/bin/env python" then die
+          # immediately with:
+          #   env: 'python': No such file or directory  (exit 127)
+          # Provide python -> python3 and convert Python-2-only AOSP host
+          # scripts to Python 3 with 2to3.
+          sudo apt-get install -y python3 python-is-python3 python3-lib2to3 || true
+          mkdir -p ~/bin
+          ln -sf /usr/bin/python3 ~/bin/python
+          export PATH="$HOME/bin:$PATH"
+          hash -r
+          echo "python -> $(command -v python) ($(python --version 2>&1))"
+
+          cd ~/android/los16
+          PY2_FILES=$(grep -rlE 'iteritems\(|itervalues\(|iterkeys\(|cStringIO|print >>|except .*, [A-Za-z_][A-Za-z0-9_]*:|xrange\(|raw_input\(|\.has_key\(' \
+            --include='*.py' build/make system/core frameworks/native frameworks/base/tools device/oppo vendor/oppo 2>/dev/null || true)
+          if [ -n "$PY2_FILES" ]; then
+            echo "converting $(echo "$PY2_FILES" | wc -l) Python-2-only scripts:"
+            echo "$PY2_FILES" | head -20
+            echo "$PY2_FILES" | xargs -r python3 -m lib2to3 -w -n || true
+            echo "$PY2_FILES" | xargs -r sed -i \
+              -e 's/hashlib\.md5(str)/hashlib.md5(str.encode("utf-8"))/g' \
+              -e 's/hashlib\.md5(name)/hashlib.md5(name.encode("utf-8"))/g' || true
           fi
+          python -c "import sys; print('python OK:', sys.version.split()[0])"
 
       - name: Use compatible make for kernel 3.10
         run: |
