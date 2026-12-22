@@ -367,37 +367,51 @@ jobs:
         run: |
           set -e
           export DEBIAN_FRONTEND=noninteractive
-          # Ubuntu 26.04 has NO python2 (deadsnakes dropped it), and no 'python'
-          # binary at all. AOSP scripts with "#!/usr/bin/env python" then die
-          # immediately with:
+          # Ubuntu 26.04 has NO python2 and no 'python' binary. AOSP scripts with
+          # "#!/usr/bin/env python" or Python-2 print statements die with:
           #   env: 'python': No such file or directory  (exit 127)
-          # Provide python -> python3 and convert Python-2-only AOSP host
-          # scripts to Python 3 with 2to3 (when available).
+          #   SyntaxError: Missing parentheses in call to 'print'
+          # Provide python -> python3, and convert Py2-only .py scripts across
+          # the ENTIRE source tree using lib2to3 from Python 3.7 (deadsnakes PPA).
           sudo apt-get install -y python3 python-is-python3 || true
-          # python3-lib2to3 was dropped in newer Ubuntu/Python 3; optional.
-          sudo apt-get install -y python3-lib2to3 2>/dev/null || true
+          sudo apt-get install -y python3.7 python3.7-lib2to3 2>/dev/null \
+            || echo "WARN: python3.7-lib2to3 unavailable; 2to3 conversion skipped"
           mkdir -p ~/bin
           ln -sf /usr/bin/python3 ~/bin/python
           export PATH="$HOME/bin:$PATH"
           hash -r
           echo "python -> $(command -v python) ($(python --version 2>&1))"
+          echo "2to3 -> $(python3.7 -m lib2to3 --help >/dev/null 2>&1 && echo OK || echo MISSING)"
 
           cd ~/android/los16
-          PY2_FILES=$(grep -rlE 'iteritems\(|itervalues\(|iterkeys\(|cStringIO|print >>|except .*, [A-Za-z_][A-Za-z0-9_]*:|xrange\(|raw_input\(|\.has_key\(' \
-            --include='*.py' build/make system/core frameworks/native frameworks/base/tools device/oppo vendor/oppo 2>/dev/null || true)
-          if [ -n "$PY2_FILES" ]; then
-            echo "converting $(echo "$PY2_FILES" | wc -l) Python-2-only scripts:"
-            echo "$PY2_FILES" | head -20
-            if python3 -c 'import lib2to3' >/dev/null 2>&1; then
-              echo "$PY2_FILES" | xargs -r python3 -m lib2to3 -w -n || true
-            else
-              echo "lib2to3 unavailable on this Python; skipping 2to3 conversion"
-            fi
-            echo "$PY2_FILES" | xargs -r sed -i \
+
+          # Only inspect Python-2-ish candidates (bounded, fast); skip .repo/out/.git.
+          PY2_HINT=$(grep -rlE '^[[:space:]]*print[[:space:]]+[^([:space:]]|print >>|except [A-Za-z_][A-Za-z0-9_.]*, [A-Za-z_][A-Za-z0-9_]*:|iteritems\(|itervalues\(|iterkeys\(|cStringIO|xrange\(|raw_input\(|\.has_key\(' \
+            --include='*.py' --exclude-dir=.repo --exclude-dir=out --exclude-dir=.git . 2>/dev/null || true)
+
+          if [ -n "$PY2_HINT" ]; then
+            echo "Py2 candidate scripts: $(echo "$PY2_HINT" | wc -l)"
+            CONVERTED=0
+            while IFS= read -r f; do
+              [ -f "$f" ] || continue
+              # Only convert files that actually fail to parse under Python 3.
+              if ! python3 -m py_compile "$f" >/dev/null 2>&1; then
+                if python3.7 -m lib2to3 -w -n "$f" >/dev/null 2>&1; then
+                  CONVERTED=$((CONVERTED + 1))
+                fi
+              fi
+              rm -rf "$(dirname "$f")/__pycache__" 2>/dev/null || true
+            done <<< "$PY2_HINT"
+            echo "2to3 converted: $CONVERTED scripts"
+            # Runtime-only Py2 idioms that 2to3 does not always rewrite safely.
+            echo "$PY2_HINT" | xargs -r sed -i \
               -e 's/hashlib\.md5(str)/hashlib.md5(str.encode("utf-8"))/g' \
               -e 's/hashlib\.md5(name)/hashlib.md5(name.encode("utf-8"))/g' || true
           fi
+
           python -c "import sys; print('python OK:', sys.version.split()[0])"
+          python3 -m py_compile libcore/annotations/generate_annotated_java_files.py
+          rm -rf libcore/annotations/__pycache__ 2>/dev/null || true
 
       - name: Use compatible make for kernel 3.10
         run: |
