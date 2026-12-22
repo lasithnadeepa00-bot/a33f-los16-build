@@ -177,6 +177,43 @@ jobs:
           cd ~/android/los16
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
+      - name: Repair incomplete source checkouts
+        run: |
+          # A network hiccup / shallow fetch during the first sync can leave a
+          # project with a valid HEAD but missing tracked files, e.g.:
+          #   packages/inputmethods/LatinIME/java/Android.mk:20:
+          #   error: FindEmulator: find: `packages/inputmethods/LatinIME/java/src':
+          #   No such file or directory
+          # Detect any project with missing/modified tracked files and repair it
+          # BEFORE patching or building. Only source repos under ~/android/los16
+          # are touched; nothing on the phone is affected.
+          set -e
+          cd ~/android/los16
+          echo "== verifying checked-out projects =="
+          repo list | awk '{print $1}' | while read -r p; do
+            if [ ! -d "$p" ]; then
+              echo "MISSING PROJECT DIR: $p"
+              continue
+            fi
+            if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
+              echo "REPAIR: $p"
+              git -C "$p" reset --hard HEAD 2>/dev/null || true
+              git -C "$p" clean -fd 2>/dev/null || true
+              if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
+                echo "FRESH CLONE: $p"
+                rm -rf "$p"
+                repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags "$p" || true
+              fi
+            fi
+          done
+          echo "== LatinIME check =="
+          if [ ! -d packages/inputmethods/LatinIME/java/src ]; then
+            echo "LatinIME java/src missing -> forcing re-sync"
+            rm -rf packages/inputmethods/LatinIME
+            repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags packages/inputmethods/LatinIME
+          fi
+          ls -ld packages/inputmethods/LatinIME/java/src
+
       - name: Patch device shims for LOS 16 (AudioSource)
         run: |
           # device/oppo/A33 libshim_camera (lineage-17.1 branch) contains
