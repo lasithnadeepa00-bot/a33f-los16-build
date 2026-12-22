@@ -129,7 +129,8 @@ jobs:
           sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev \
             gcc-multilib g++-multilib libc6-dev-i386 \
             libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python3 rsync \
-            libssl-dev bc ccache file imagemagick
+            libssl-dev bc ccache file imagemagick gperf pkg-config \
+            libpng-dev libjpeg-dev liblz4-tool
           # ncurses dev packages: names changed across Ubuntu releases.
           sudo apt-get install -y libncurses5 lib32ncurses5-dev 2>/dev/null \
             || sudo apt-get install -y libncurses6 libncurses-dev lib32ncurses-dev 2>/dev/null \
@@ -140,7 +141,7 @@ jobs:
           # vendor/lineage/bootanimation uses ImageMagick 'convert' to generate
           # bootanimation.zip; without it ckati stops with:
           #   vendor/lineage/bootanimation/Android.mk:50: error: stop.
-          command -v convert || { echo "ERROR: ImageMagick convert missing"; exit 1; }
+          command -v mogrify || { echo "ERROR: ImageMagick mogrify missing"; exit 1; }
 
       - name: Install repo tool
         run: |
@@ -241,6 +242,52 @@ jobs:
             sync_project packages/inputmethods/LatinIME
           fi
           ls -ld packages/inputmethods/LatinIME/java/src
+
+      - name: Install libtinfo5 ABI for AOSP prebuilt Clang
+        run: |
+          # AOSP 9 prebuilt clang (clang-4691093) links against ncurses 5 ABI:
+          #   prebuilts/clang/host/linux-x86/clang-4691093/bin/clang++.real:
+          #   error while loading shared libraries: libtinfo.so.5: ...
+          # Ubuntu 24.04/26.04 only ship libtinfo.so.6. Extract the Ubuntu
+          # 22.04 (jammy) libtinfo5 / libncurses5 debs directly into /usr/lib
+          # so we do NOT disturb the system ncurses6 packages or apt state.
+          set -e
+          cd ~/android/los16
+          CLANG_REAL=prebuilts/clang/host/linux-x86/clang-4691093/bin/clang++.real
+          echo "== ldd before =="
+          ldd "$CLANG_REAL" 2>/dev/null || true
+
+          if ldd "$CLANG_REAL" 2>/dev/null | grep -q 'libtinfo.so.5.*not found'; then
+            echo "libtinfo.so.5 missing -> installing jammy ncurses5 ABI"
+            mkdir -p /tmp/los16-libcompat
+            cd /tmp/los16-libcompat
+            BASE=https://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses
+            FALLBACK=https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses
+            VER=6.3-2ubuntu0.4
+
+            for arch in amd64 i386; do
+              for pkg in libtinfo5 libncurses5; do
+                deb="${pkg}_${VER}_${arch}.deb"
+                wget -q -O "$deb" "$BASE/$deb" || wget -q -O "$deb" "$FALLBACK/$deb"
+                dpkg-deb -x "$deb" "root-$arch"
+              done
+            done
+
+            sudo cp -f root-amd64/lib/x86_64-linux-gnu/libtinfo.so.5* /usr/lib/x86_64-linux-gnu/
+            sudo cp -f root-amd64/lib/x86_64-linux-gnu/libncurses.so.5* /usr/lib/x86_64-linux-gnu/
+            sudo mkdir -p /usr/lib32
+            sudo cp -f root-i386/lib/i386-linux-gnu/libtinfo.so.5* /usr/lib32/
+            sudo cp -f root-i386/lib/i386-linux-gnu/libncurses.so.5* /usr/lib32/
+            sudo ldconfig
+          fi
+
+          echo "== ldd after =="
+          ldd "$CLANG_REAL" || true
+          echo "== clang++ version =="
+          "$CLANG_REAL" --version | head -2 || true
+          echo "== missing libs across clang-4691093 (diagnostic) =="
+          find prebuilts/clang/host/linux-x86/clang-4691093/bin -maxdepth 1 -type f -perm -111 -print0 \
+            | xargs -0 -r -n1 ldd 2>/dev/null | grep 'not found' | sort -u || true
 
       - name: Patch device shims for LOS 16 (AudioSource)
         run: |
