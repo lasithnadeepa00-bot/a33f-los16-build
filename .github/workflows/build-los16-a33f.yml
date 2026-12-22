@@ -164,6 +164,36 @@ jobs:
           cd ~/android/los16
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
+      - name: Patch device shims for LOS 16 (AudioSource)
+        run: |
+          # device/oppo/A33 libshim_camera (lineage-17.1 branch) contains
+          # AudioSource.cpp written for Android 10 (Ten): it defines an 8-arg
+          # ctor but calls a 10-arg ctor symbol that does not exist in LOS16/P
+          # libmedia/libstagefright, causing:
+          #   undefined reference to 'android::AudioSource::AudioSource(...)'
+          # For LOS16 we drop this Q-only shim source from the build.
+          set -e
+          cd ~/android/los16
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('device/oppo/A33/libshims/Android.mk')
+          if not p.exists():
+              print('libshims/Android.mk not found; skipping')
+          else:
+              s = p.read_text()
+              if 'AudioSource.cpp' in s:
+                  s2 = s.replace('    AudioSource.cpp \\\n', '')
+                  s2 = s2.replace('    AudioSource.cpp\\\n', '')
+                  if s2 == s:
+                      # fallback: remove the token more loosely
+                      lines = [l for l in s.splitlines(True) if 'AudioSource.cpp' not in l]
+                      s2 = ''.join(lines)
+                  p.write_text(s2)
+                  print('patched: removed AudioSource.cpp from libshims/Android.mk')
+              else:
+                  print('AudioSource.cpp not referenced; nothing to do')
+          PY
+
       - name: Patch kernel Makefile (filter broken LIBGCC)
         run: |
           # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)
