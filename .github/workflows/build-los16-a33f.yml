@@ -175,6 +175,11 @@ jobs:
       - name: Sync sources
         run: |
           cd ~/android/los16
+          # Stale index.lock files left by an interrupted sync block git checkout:
+          #   error.GitError: Cannot checkout <project>: Cannot initialize work tree
+          #   fatal: Unable to create '.../.git/index.lock': File exists.
+          # Safe here: no git/repo process is running at step start.
+          find .repo -type f -name '*.lock' -delete 2>/dev/null || true
           repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
       - name: Repair incomplete source checkouts
@@ -189,10 +194,27 @@ jobs:
           # are touched; nothing on the phone is affected.
           set -e
           cd ~/android/los16
+
+          sync_project() {
+            local p="$1" attempt
+            for attempt in 1 2 3; do
+              find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+              if repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags "$p"; then
+                return 0
+              fi
+              echo "WARN: repo sync $p attempt $attempt failed; retrying"
+              sleep 2
+            done
+            return 1
+          }
+
           echo "== verifying checked-out projects =="
           repo list | awk '{print $1}' | while read -r p; do
-            if [ ! -d "$p" ]; then
-              echo "MISSING PROJECT DIR: $p"
+            if [ ! -d "$p" ] || ! git -C "$p" rev-parse --verify HEAD >/dev/null 2>&1; then
+              echo "FRESH CLONE (missing project/HEAD): $p"
+              find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+              rm -rf "$p"
+              sync_project "$p" || echo "WARN: could not sync $p"
               continue
             fi
             if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
@@ -201,16 +223,18 @@ jobs:
               git -C "$p" clean -fd 2>/dev/null || true
               if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
                 echo "FRESH CLONE: $p"
+                find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
                 rm -rf "$p"
-                repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags "$p" || true
+                sync_project "$p" || echo "WARN: could not sync $p"
               fi
             fi
           done
           echo "== LatinIME check =="
           if [ ! -d packages/inputmethods/LatinIME/java/src ]; then
             echo "LatinIME java/src missing -> forcing re-sync"
+            find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
             rm -rf packages/inputmethods/LatinIME
-            repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags packages/inputmethods/LatinIME
+            sync_project packages/inputmethods/LatinIME
           fi
           ls -ld packages/inputmethods/LatinIME/java/src
 
