@@ -119,7 +119,12 @@ jobs:
 
       - name: Install build deps
         run: |
+          export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update
+          # Fix partial/stale package state common on self-hosted WSL images
+          # (version mismatches like curl/libcurl4t64 from mixed indexes).
+          sudo apt-get -y -f install || true
+          sudo apt-get -y upgrade || true
           # Core deps. Some package names differ on Ubuntu 24.04/26.04 vs 22.04.
           sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev \
             gcc-multilib g++-multilib libc6-dev-i386 \
