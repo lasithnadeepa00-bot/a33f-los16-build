@@ -371,8 +371,9 @@ jobs:
           # "#!/usr/bin/env python" or Python-2 print statements die with:
           #   env: 'python': No such file or directory  (exit 127)
           #   SyntaxError: Missing parentheses in call to 'print'
-          # Provide python -> python3, and convert Py2-only .py scripts across
-          # the ENTIRE source tree using lib2to3 from Python 3.7 (deadsnakes PPA).
+          # Provide python -> python3, and convert Py2-only .py scripts using
+          # lib2to3 from Python 3.7 (deadsnakes PPA). Do this FAST: scan/compile
+          # in-process (not one python process per file).
           sudo apt-get install -y python3 python-is-python3 || true
           sudo apt-get install -y python3.7 python3.7-lib2to3 2>/dev/null \
             || echo "WARN: python3.7-lib2to3 unavailable; 2to3 conversion skipped"
@@ -385,33 +386,743 @@ jobs:
 
           cd ~/android/los16
 
-          # Only inspect Python-2-ish candidates (bounded, fast); skip .repo/out/.git.
-          PY2_HINT=$(grep -rlE '^[[:space:]]*print[[:space:]]+[^([:space:]]|print >>|except [A-Za-z_][A-Za-z0-9_.]*, [A-Za-z_][A-Za-z0-9_]*:|iteritems\(|itervalues\(|iterkeys\(|cStringIO|xrange\(|raw_input\(|\.has_key\(' \
-            --include='*.py' --exclude-dir=.repo --exclude-dir=out --exclude-dir=.git . 2>/dev/null || true)
+          # Collect .py files from AOSP source roots only (skip prebuilts/out/.repo).
+          python3 - <<'PY' > /tmp/py_candidates.txt
+          import os
+          roots = [
+              "build","libcore","art","dalvik","system","frameworks","device","vendor",
+              "external","packages","bootable","development","platform_testing","compatibility",
+              "cts","tools","hardware","bionic","libnativehelper","pdk","sdk","toolchain",
+          ]
+          skip = {".git", ".repo", "out"}
+          n = 0
+          for root in roots:
+              if not os.path.isdir(root):
+                  continue
+              for dp, dns, fns in os.walk(root):
+                  dns[:] = [d for d in dns if d not in skip]
+                  for fn in fns:
+                      if fn.endswith(".py"):
+                          print(os.path.join(dp, fn))
+                          n += 1
+          print("COUNT=%d" % n, file=__import__("sys").stderr)
+          PY
+          echo "candidate py files: $(wc -l < /tmp/py_candidates.txt)"
 
-          if [ -n "$PY2_HINT" ]; then
-            echo "Py2 candidate scripts: $(echo "$PY2_HINT" | wc -l)"
-            CONVERTED=0
-            while IFS= read -r f; do
-              [ -f "$f" ] || continue
-              # Only convert files that actually fail to parse under Python 3.
-              if ! python3 -m py_compile "$f" >/dev/null 2>&1; then
-                if python3.7 -m lib2to3 -w -n "$f" >/dev/null 2>&1; then
-                  CONVERTED=$((CONVERTED + 1))
-                fi
-              fi
-              rm -rf "$(dirname "$f")/__pycache__" 2>/dev/null || true
-            done <<< "$PY2_HINT"
-            echo "2to3 converted: $CONVERTED scripts"
-            # Runtime-only Py2 idioms that 2to3 does not always rewrite safely.
-            echo "$PY2_HINT" | xargs -r sed -i \
+          # Find files that do NOT compile under Python 3 (single python3 process).
+          python3 - <<'PY' < /tmp/py_candidates.txt > /tmp/py2_bad.txt
+          import py_compile, sys
+          for line in sys.stdin:
+              p = line.rstrip("\n")
+              if not p:
+                  continue
+              try:
+                  py_compile.compile(p, doraise=True)
+              except Exception:
+                  print(p)
+          PY
+          echo "py3-compile failures: $(wc -l < /tmp/py2_bad.txt)"
+
+          if [ -s /tmp/py2_bad.txt ]; then
+            if python3.7 -m lib2to3 --help >/dev/null 2>&1; then
+              # Convert in chunks to avoid argv length limits.
+              split -l 200 /tmp/py2_bad.txt /tmp/py2bad_
+              N=0
+              for chunk in /tmp/py2bad_*; do
+                xargs -a "$chunk" python3.7 -m lib2to3 -w -n >/tmp/2to3.out 2>&1 || true
+                N=$((N + 1))
+                echo "  converted chunk $N"
+              done
+              rm -f /tmp/py2bad_* /tmp/2to3.out
+            else
+              echo "WARN: python3.7-lib2to3 unavailable; cannot auto-convert py2 scripts"
+            fi
+            # Runtime-only Py2 idioms that 2to3 may miss.
+            xargs -a /tmp/py2_bad.txt sed -i \
               -e 's/hashlib\.md5(str)/hashlib.md5(str.encode("utf-8"))/g' \
-              -e 's/hashlib\.md5(name)/hashlib.md5(name.encode("utf-8"))/g' || true
+              -e 's/hashlib\.md5(name)/hashlib.md5(name.encode("utf-8"))/g' 2>/dev/null || true
           fi
 
-          python -c "import sys; print('python OK:', sys.version.split()[0])"
+          # Known critical AOSP generator used by libcore.
           python3 -m py_compile libcore/annotations/generate_annotated_java_files.py
           rm -rf libcore/annotations/__pycache__ 2>/dev/null || true
+          python -c "import sys; print('python OK:', sys.version.split()[0])"
+
+      - name: Use compatible make for kernel 3.10
+        run: |
+          # Kernel 3.10 fails with host make 4.3 ("multiple target patterns").
+          # Force Ubuntu make 4.2.1 everywhere.
+          set -e
+          mkdir -p ~/bin
+          cd /tmp
+          wget -q http://archive.ubuntu.com/ubuntu/pool/main/m/make-dfsg/make_4.2.1-1.2_amd64.deb
+          dpkg-deb -x make_4.2.1-1.2_amd64.deb /tmp/make421
+          cp /tmp/make421/usr/bin/make "$HOME/bin/make"
+          chmod +x "$HOME/bin/make"
+          sudo cp -f "$HOME/bin/make" /usr/bin/make
+          sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
+          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "Using make: $(command -v make)"
+          command make --version | head -1
+          command make --version | head -1 | grep -q "4.2.1"
+
+      - name: Set up kernel cross-compilers (fast, no sudo)
+        run: |
+          # Keep this step FAST. No sudo, no unbounded find, no ccache probes.
+          set -e
+          cd ~/android/los16
+          mkdir -p "$HOME/bin"
+
+          echo "[1/6] locating toolchains (bounded)"
+          A64_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -maxdepth 3 -type f -name 'aarch64-linux-android-gcc' -print -quit 2>/dev/null || true)
+          A32_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -maxdepth 3 -type f -name 'arm-linux-androideabi-gcc' -print -quit 2>/dev/null || true)
+          echo "[1/6] A64_BIN=$A64_BIN"
+          echo "[1/6] A32_BIN=$A32_BIN"
+          test -n "$A64_BIN" || { echo "ERROR: arm64 gcc not found"; exit 1; }
+          test -n "$A32_BIN" || { echo "ERROR: arm32 gcc not found"; exit 1; }
+          A64_DIR=$(dirname "$A64_BIN")
+          A32_DIR=$(dirname "$A32_BIN")
+
+          echo "$HOME/bin" >> $GITHUB_PATH
+          echo "$A64_DIR" >> $GITHUB_PATH
+          echo "$A32_DIR" >> $GITHUB_PATH
+          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
+          hash -r
+
+          echo "[2/6] writing plain shell wrappers (no AOSP Python wrapper)"
+          for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
+            if [ -f "$A64_DIR/aarch64-linux-android-$suf" ]; then
+              rm -f "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A64_DIR/aarch64-linux-android-$suf" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              ln -sf "$A64_DIR/aarch64-linux-android-$suf" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+            fi
+            if [ -f "$A32_DIR/arm-linux-androideabi-$suf" ]; then
+              rm -f "$HOME/bin/arm-linux-androideabi-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A32_DIR/arm-linux-androideabi-$suf" > "$HOME/bin/arm-linux-androideabi-$suf"
+              chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
+            fi
+          done
+
+          echo "[3/6] wrapper head:"
+          head -2 "$HOME/bin/aarch64-linux-androidkernel-gcc"
+
+          echo "[4/6] command -v:"
+          command -v aarch64-linux-androidkernel-gcc
+          command -v arm-linux-androideabi-gcc
+
+          echo "[5/6] compiler versions (timeout 30s each)"
+          timeout 30 "$HOME/bin/aarch64-linux-androidkernel-gcc" --version | head -1 || echo "WARNING: a64 gcc --version failed"
+          timeout 30 "$HOME/bin/arm-linux-androideabi-gcc" --version | head -1 || echo "WARNING: a32 gcc --version failed"
+
+          echo "[6/6] toolchain setup done"
+
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: los16-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            los16-ccache-${{ github.ref_name }}-
+            los16-ccache-
+
+      - name: Build
+        run: |
+          cd ~/android/los16
+          # Keep the noisy ninja output in a FILE, not in the step console.
+          # GitHub truncates huge step logs, so instead we print only a fresh
+          # tail every 60s (and the full file goes out as an artifact).
+          LOG="$PWD/build_los16.log"
+          : > "$LOG"
+
+          # Always dump memory state if this step dies, so we finally see which
+          # process the OOM killer took out (no guesswork next run).
+          trap 'rc=$?; kill "$MONITOR_PID" 2>/dev/null || true; echo "=== BUILD EXIT $rc ==="; echo "== last build lines =="; tail -n 40 "$LOG" 2>/dev/null || true; free -h; echo "== memory.events =="; cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control 2>/dev/null || true; echo "== top RSS =="; ps -eo pid,rss,comm --sort=-rss | head -20' EXIT
+
+          # Live monitor: print a fresh build tail + memory / disk / top
+          # processes every 60s. Console stays small, so it never truncates.
+          (
+            while true; do
+              echo "=== MONITOR $(date -u +%H:%M:%S) ==="
+              echo "--- build tail (last 12) ---"
+              tail -n 12 "$LOG" 2>/dev/null || true
+              free -h
+              df -h / /mnt "$PWD" 2>/dev/null | awk 'NR==1 || !seen[$0]++'
+              ps -eo pid,rss,comm --sort=-rss | head -8
+              sleep 60
+            done
+          ) &
+          MONITOR_PID=$!
+
+          export USE_CCACHE=1
+          export CCACHE_DIR=$HOME/.ccache
+          mkdir -p "$CCACHE_DIR"
+          # Remove stale locks left by a previously killed ccache process.
+          find "$CCACHE_DIR" -name '*.lock' -delete 2>/dev/null || true
+          timeout 120 ccache -M 5G || echo "WARNING: ccache -M timed out; continuing"
+          echo "ccache restored: ${{ steps.ccache-restore.outputs.cache-hit }}"
+
+          # AOSP kernel command was seen as: make -j2 -j$(nproc --all) ...
+          # GNU make uses the LAST -j, so forcing nproc=1 turns that into -j1.
+          # This kills nested parallel makes that still spike memory.
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\necho 1\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          export PATH="$HOME/bin:$PATH"
+          hash -r
+          echo "nproc forced to: $(nproc --all)"
+
+          echo "== memory before build =="
+          free -h
+          cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true
+          df -h
+
+          source build/envsetup.sh
+          lunch "${{ inputs.device }}"
+
+          # Android 9/LOS16 still uses the Jack server: cap its heap and stop
+          # any stale server so the prebuilds below start with a clean one.
+          export JACK_SERVER_VM_ARGUMENTS="-Dfile.encoding=UTF-8 -XX:+TieredCompilation -Xmx3g"
+          export ANDROID_JACK_VM_ARGS="$JACK_SERVER_VM_ARGUMENTS"
+          (jack-admin stop-server || true) 2>/dev/null
+
+          # envsetup/lunch can prepend AOSP prebuilts and define a make wrapper.
+          # Re-assert our plain shell wrappers SAFELY: rm -f first so printf can
+          # never follow a symlink and overwrite the real compiler binary.
+          mkdir -p "$HOME/bin"
+          A64_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/aarch64" -maxdepth 3 -type f -name 'aarch64-linux-android-gcc' -print -quit 2>/dev/null || true)
+          A32_BIN=$(find "$PWD/prebuilts/gcc/linux-x86/arm" -maxdepth 3 -type f -name 'arm-linux-androideabi-gcc' -print -quit 2>/dev/null || true)
+          test -n "$A64_BIN" || { echo "ERROR: arm64 gcc not found"; exit 1; }
+          test -n "$A32_BIN" || { echo "ERROR: arm32 gcc not found"; exit 1; }
+          A64_DIR=$(dirname "$A64_BIN")
+          A32_DIR=$(dirname "$A32_BIN")
+          export PATH="$HOME/bin:$A64_DIR:$A32_DIR:$PATH"
+          hash -r
+
+          for suf in gcc g++ ar as ld nm objcopy objdump strip cpp size; do
+            if [ -f "$A64_DIR/aarch64-linux-android-$suf" ]; then
+              rm -f "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A64_DIR/aarch64-linux-android-$suf" > "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              chmod +x "$HOME/bin/aarch64-linux-androidkernel-$suf"
+              ln -sf "$A64_DIR/aarch64-linux-android-$suf" "$HOME/bin/real-aarch64-linux-androidkernel-$suf"
+            fi
+            if [ -f "$A32_DIR/arm-linux-androideabi-$suf" ]; then
+              rm -f "$HOME/bin/arm-linux-androideabi-$suf"
+              printf '#!/bin/sh\nexec "%s" "$@"\n' "$A32_DIR/arm-linux-androideabi-$suf" > "$HOME/bin/arm-linux-androideabi-$suf"
+              chmod +x "$HOME/bin/arm-linux-androideabi-$suf"
+            fi
+          done
+          echo "== final gcc wrapper (must be shell) =="
+          head -2 "$HOME/bin/aarch64-linux-androidkernel-gcc"
+
+          unset -f make 2>/dev/null || true
+          if [ -x "$HOME/bin/make" ]; then
+            sudo cp -f "$HOME/bin/make" /usr/bin/make
+            sudo cp -f "$HOME/bin/make" /usr/local/bin/make 2>/dev/null || true
+            for p in \
+              "$PWD/prebuilts/build-tools/linux-x86/bin/make" \
+              "$PWD/prebuilts/build-tools/path/linux-x86/make"; do
+              if [ -e "$p" ] || [ -L "$p" ]; then
+                sudo cp -f "$HOME/bin/make" "$p" || true
+              fi
+            done
+          fi
+          echo "Using make: $(command -v make)"
+          command make --version | head -1
+          command make --version | head -1 | grep -q "4.2.1" || { echo "ERROR: wrong make version"; exit 1; }
+
+          echo "== final kernel toolchain check =="
+          echo "A64 target: $(readlink -f "$(command -v aarch64-linux-androidkernel-gcc)")"
+          echo "A32 target: $(readlink -f "$(command -v arm-linux-androideabi-gcc)")"
+          timeout 30 /usr/bin/ccache aarch64-linux-androidkernel-gcc --version | head -1 || echo "WARNING: a64 ccache probe timed out"
+          timeout 30 /usr/bin/ccache arm-linux-androideabi-gcc --version | head -1 || echo "WARNING: a32 ccache probe timed out"
+
+          # Low-RAM workaround: build the memory-heavy Java doc/hiddenapi targets
+          # as separate invocations, so their heaps are released before bacon.
+          # Unknown/absent targets on LOS16 are harmless (logged and skipped).
+          for target in api-stubs-docs system-api-stubs-docs test-api-stubs-docs hiddenapi-lists-docs; do
+            echo "=== prebuild $target ==="
+            mka "$target" -j1 >> "$LOG" 2>&1 || echo "WARN: $target unavailable/failed; continuing (see $LOG)"
+          done
+
+          # Single attempt only: no fallback loop that silently restarts at 0%.
+          # All nested makes are forced to -j1 by the nproc wrapper above.
+          # Full ninja output goes to $LOG; console shows only the 60s tail.
+          # If this still dies, the EXIT trap dumps the culprit process.
+          mka bacon -j1 >> "$LOG" 2>&1
+          echo "=== build command finished; full log: $LOG ==="
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p ~/out
+          cp -v ~/android/los16/build_los16.log ~/out/ 2>/dev/null || true
+          find ~/android/los16/out/target/product -maxdepth 3 -type f \( -name "lineage-*.zip" -o -name "boot.img" -o -name "recovery.img" -o -name "system.img" \) -exec cp -v {} ~/out/ \; || true
+          ls -lah ~/out
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: los16-a33f-output
+          path: ~/out/*
+          if-no-files-found: warn
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: los16-ccache-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}name: Build LineageOS 16.0 (A33f)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Lunch device'
+        required: true
+        default: 'lineage_A33-userdebug'
+      manifest_url:
+        description: 'ROM manifest repo'
+        required: true
+        default: 'https://github.com/LineageOS/android.git'
+      manifest_branch:
+        description: 'Manifest branch'
+        required: true
+        default: 'lineage-16.0'
+      local_manifest_repo:
+        description: 'Raw URL to your a33f.xml local manifest (or leave default and commit it to the build repo)'
+        required: false
+        default: ''
+
+jobs:
+  build:
+    # Set repository variable RUNNER_LABEL to a larger runner (e.g. ubuntu-22.04-xlarge)
+    # if your GitHub plan includes larger runners. Unset => standard 7GB runner.
+    runs-on: "${{ vars.RUNNER_LABEL || 'ubuntu-22.04' }}"
+    timeout-minutes: 720
+
+    steps:
+      - name: Checkout scaffold
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          set -e
+          echo "== before cleanup =="
+          df -h
+          # Hosted runners have a lot of preinstalled SDKs we don't need.
+          # LOS16 source+out can exceed the remaining root-disk space.
+          sudo rm -rf /usr/share/dotnet \
+                      /opt/ghc \
+                      /usr/local/lib/android \
+                      /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell \
+                      /usr/share/swift \
+                      /usr/local/.ghcup \
+                      /usr/lib/jvm || true
+          sudo docker image prune -af || true
+          sudo apt-get clean || true
+          echo "== after cleanup =="
+          df -h
+
+      - name: Add swap (prevent OOM)
+        run: |
+          # GitHub runners have ~7GB RAM. LOS16 host compiles can spike hard.
+          set -e
+          # On self-hosted WSL2 the host swap (from .wslconfig) may already be
+          # enough. Never let an optional swap tweak abort the whole job.
+
+          # Prefer /mnt for a disk-backed swapfile: on GitHub-hosted runners /mnt
+          # is often a separate, larger volume, so we don't eat the root
+          # filesystem (which also holds ~/android/los16 source + out).
+          # Do NOT use /mnt on WSL2 (it can be a Windows drvfs mount like /mnt/c).
+          SWAPFILE=/swapfile
+          if [ -d /mnt ] && mountpoint -q /mnt 2>/dev/null; then
+            MNT_FS=$(findmnt -n -o FSTYPE /mnt 2>/dev/null || true)
+            if [ "$MNT_FS" != "drvfs" ] && [ "$MNT_FS" != "9p" ] && [ "$MNT_FS" != "none" ]; then
+              SWAPFILE=/mnt/swapfile
+            else
+              echo "NOTE: /mnt is $MNT_FS; not using it for swapfile"
+            fi
+          fi
+          echo "swapfile target: $SWAPFILE"
+          df -h / /mnt 2>/dev/null || true
+
+          if [ ! -f "$SWAPFILE" ]; then
+            # 8G helps OOM, but only create it when there is clearly room.
+            AVAIL_KB=$(df -Pk "$(dirname "$SWAPFILE")" | awk 'NR==2 {print $4}')
+            echo "available KB at $(dirname "$SWAPFILE"): ${AVAIL_KB:-unknown}"
+            if [ -n "${AVAIL_KB:-}" ] && [ "$AVAIL_KB" -lt 10000000 ]; then
+              echo "WARN: <10GB free on $(dirname "$SWAPFILE"); skipping disk swapfile to avoid filling disk"
+            else
+              sudo fallocate -l 8G "$SWAPFILE" || sudo dd if=/dev/zero of="$SWAPFILE" bs=1M count=8192 || true
+              sudo chmod 600 "$SWAPFILE" || true
+              sudo mkswap "$SWAPFILE" || true
+            fi
+          fi
+          if [ -f "$SWAPFILE" ]; then
+            sudo swapon "$SWAPFILE" || true
+          fi
+
+          # Extra compressed swap in RAM: no disk cost, helps memory spikes.
+          sudo modprobe zram num_devices=1 2>/dev/null || true
+          if [ -e /sys/block/zram0/disksize ]; then
+            echo 8G | sudo tee /sys/block/zram0/disksize || true
+            sudo mkswap /dev/zram0 || true
+            sudo swapon /dev/zram0 -p 100 || true
+          fi
+
+          # Use swap early rather than letting the OOM killer fire.
+          echo 100 | sudo tee /proc/sys/vm/swappiness 2>/dev/null || true
+          # cgroup v2 / v1 swap caps are often 0 on hosted runners; try raising.
+          if [ -f /sys/fs/cgroup/memory.swap.max ]; then
+            echo max | sudo tee /sys/fs/cgroup/memory.swap.max 2>/dev/null || true
+          fi
+          if [ -f /sys/fs/cgroup/memory/memory.memsw.limit_in_bytes ]; then
+            echo 17179869184 | sudo tee /sys/fs/cgroup/memory/memory.memsw.limit_in_bytes 2>/dev/null || true
+          fi
+
+          echo "== cgroup swap reality =="
+          echo "memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
+          echo "memory.swap.max=$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || echo n/a)"
+          echo "memory.current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo n/a)"
+
+          free -h
+          swapon --show || true
+          df -h / /mnt 2>/dev/null || true
+
+      - name: Install build deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          # Fix partial/stale package state common on self-hosted WSL images
+          # (version mismatches like curl/libcurl4t64 from mixed indexes).
+          sudo apt-get -y -f install || true
+          sudo apt-get -y upgrade || true
+          # Core deps. Some package names differ on Ubuntu 24.04/26.04 vs 22.04.
+          # Ubuntu 26.04 (resolute) removed the liblz4-tool transitional package;
+          # 'lz4' provides the lz4 binary AOSP needs.
+          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl zlib1g-dev \
+            gcc-multilib g++-multilib libc6-dev-i386 \
+            libx11-dev lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig python3 rsync \
+            libssl-dev bc ccache file imagemagick gperf pkg-config \
+            libpng-dev libjpeg-dev lz4
+          # ncurses dev packages: names changed across Ubuntu releases.
+          sudo apt-get install -y libncurses5 lib32ncurses5-dev 2>/dev/null \
+            || sudo apt-get install -y libncurses6 libncurses-dev lib32ncurses-dev 2>/dev/null \
+            || sudo apt-get install -y libncurses-dev
+          # x11 proto headers: transitional name on older releases.
+          sudo apt-get install -y x11proto-core-dev 2>/dev/null \
+            || sudo apt-get install -y x11proto-dev 2>/dev/null || true
+          # vendor/lineage/bootanimation uses ImageMagick 'convert' to generate
+          # bootanimation.zip; without it ckati stops with:
+          #   vendor/lineage/bootanimation/Android.mk:50: error: stop.
+          command -v mogrify || { echo "ERROR: ImageMagick mogrify missing"; exit 1; }
+
+      - name: Install repo tool
+        run: |
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod a+x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Git config
+        run: |
+          git config --global user.name "CI Builder"
+          git config --global user.email "ci@example.invalid"
+          git config --global color.ui false
+
+      - name: Init repo
+        run: |
+          mkdir -p ~/android/los16
+          cd ~/android/los16
+          repo init -u "${{ inputs.manifest_url }}" -b "${{ inputs.manifest_branch }}" --git-lfs --depth=1
+
+      - name: Install local manifest
+        run: |
+          mkdir -p ~/android/los16/.repo/local_manifests
+          if [ -n "${{ inputs.local_manifest_repo }}" ]; then
+            curl -L "${{ inputs.local_manifest_repo }}" -o ~/android/los16/.repo/local_manifests/a33f.xml
+          elif [ -f "$GITHUB_WORKSPACE/local_manifests/a33f.xml" ]; then
+            cp "$GITHUB_WORKSPACE/local_manifests/a33f.xml" ~/android/los16/.repo/local_manifests/a33f.xml
+          elif [ -f "$GITHUB_WORKSPACE/rom-los16-a33f/local_manifests/a33f.xml" ]; then
+            cp "$GITHUB_WORKSPACE/rom-los16-a33f/local_manifests/a33f.xml" ~/android/los16/.repo/local_manifests/a33f.xml
+          else
+            echo "a33f.xml not found" && exit 1
+          fi
+          echo "=== local manifest ==="
+          cat ~/android/los16/.repo/local_manifests/a33f.xml
+
+      - name: Sync sources
+        run: |
+          cd ~/android/los16
+          # Stale index.lock files left by an interrupted sync block git checkout:
+          #   error.GitError: Cannot checkout <project>: Cannot initialize work tree
+          #   fatal: Unable to create '.../.git/index.lock': File exists.
+          # Safe here: no git/repo process is running at step start.
+          find .repo -type f -name '*.lock' -delete 2>/dev/null || true
+          repo sync -c -j4 --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
+
+      - name: Repair incomplete source checkouts
+        run: |
+          # A network hiccup / shallow fetch during the first sync can leave a
+          # project with a valid HEAD but missing tracked files, e.g.:
+          #   packages/inputmethods/LatinIME/java/Android.mk:20:
+          #   error: FindEmulator: find: `packages/inputmethods/LatinIME/java/src':
+          #   No such file or directory
+          # Detect any project with missing/modified tracked files and repair it
+          # BEFORE patching or building. Only source repos under ~/android/los16
+          # are touched; nothing on the phone is affected.
+          set -e
+          cd ~/android/los16
+
+          sync_project() {
+            local p="$1" attempt
+            for attempt in 1 2 3; do
+              find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+              if repo sync -c -j1 --force-sync --force-checkout --no-clone-bundle --no-tags "$p"; then
+                return 0
+              fi
+              echo "WARN: repo sync $p attempt $attempt failed; retrying"
+              sleep 2
+            done
+            return 1
+          }
+
+          echo "== verifying checked-out projects =="
+          repo list | awk '{print $1}' | while read -r p; do
+            if [ ! -d "$p" ] || ! git -C "$p" rev-parse --verify HEAD >/dev/null 2>&1; then
+              echo "FRESH CLONE (missing project/HEAD): $p"
+              find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+              rm -rf "$p"
+              sync_project "$p" || echo "WARN: could not sync $p"
+              continue
+            fi
+            if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
+              echo "REPAIR: $p"
+              git -C "$p" reset --hard HEAD 2>/dev/null || true
+              git -C "$p" clean -fd 2>/dev/null || true
+              if ! git -C "$p" diff --quiet HEAD 2>/dev/null; then
+                echo "FRESH CLONE: $p"
+                find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+                rm -rf "$p"
+                sync_project "$p" || echo "WARN: could not sync $p"
+              fi
+            fi
+          done
+          echo "== LatinIME check =="
+          if [ ! -d packages/inputmethods/LatinIME/java/src ]; then
+            echo "LatinIME java/src missing -> forcing re-sync"
+            find "$PWD/.repo" -type f -name '*.lock' -delete 2>/dev/null || true
+            rm -rf packages/inputmethods/LatinIME
+            sync_project packages/inputmethods/LatinIME
+          fi
+          ls -ld packages/inputmethods/LatinIME/java/src
+
+      - name: Install libtinfo5 ABI for AOSP prebuilt Clang
+        run: |
+          # AOSP 9 prebuilt clang (clang-4691093) links against ncurses 5 ABI:
+          #   prebuilts/clang/host/linux-x86/clang-4691093/bin/clang++.real:
+          #   error while loading shared libraries: libtinfo.so.5: ...
+          # Ubuntu 24.04/26.04 only ship libtinfo.so.6. Extract the Ubuntu
+          # 22.04 (jammy) libtinfo5 / libncurses5 debs directly into /usr/lib
+          # so we do NOT disturb the system ncurses6 packages or apt state.
+          set -e
+          cd ~/android/los16
+          CLANG_REAL=prebuilts/clang/host/linux-x86/clang-4691093/bin/clang++.real
+          echo "== ldd before =="
+          ldd "$CLANG_REAL" 2>/dev/null || true
+
+          if ldd "$CLANG_REAL" 2>/dev/null | grep -q 'libtinfo.so.5.*not found'; then
+            echo "libtinfo.so.5 missing -> installing jammy ncurses5 ABI"
+            mkdir -p /tmp/los16-libcompat
+            cd /tmp/los16-libcompat
+            BASE=https://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses
+            FALLBACK=https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses
+            VER=6.3-2ubuntu0.4
+
+            for arch in amd64 i386; do
+              for pkg in libtinfo5 libncurses5; do
+                deb="${pkg}_${VER}_${arch}.deb"
+                wget -q -O "$deb" "$BASE/$deb" || wget -q -O "$deb" "$FALLBACK/$deb"
+                dpkg-deb -x "$deb" "root-$arch"
+              done
+            done
+
+            sudo cp -f root-amd64/lib/x86_64-linux-gnu/libtinfo.so.5* /usr/lib/x86_64-linux-gnu/
+            sudo cp -f root-amd64/lib/x86_64-linux-gnu/libncurses.so.5* /usr/lib/x86_64-linux-gnu/
+            sudo mkdir -p /usr/lib32
+            sudo cp -f root-i386/lib/i386-linux-gnu/libtinfo.so.5* /usr/lib32/
+            sudo cp -f root-i386/lib/i386-linux-gnu/libncurses.so.5* /usr/lib32/
+            sudo ldconfig
+          fi
+
+          echo "== ldd after =="
+          ldd "$CLANG_REAL" || true
+          echo "== clang++ version =="
+          "$CLANG_REAL" --version | head -2 || true
+          echo "== missing libs across clang-4691093 (diagnostic) =="
+          find prebuilts/clang/host/linux-x86/clang-4691093/bin -maxdepth 1 -type f -perm -111 -print0 \
+            | xargs -0 -r -n1 ldd 2>/dev/null | grep 'not found' | sort -u || true
+
+      - name: Patch device shims for LOS 16 (AudioSource)
+        run: |
+          # device/oppo/A33 libshim_camera (lineage-17.1 branch) contains
+          # AudioSource.cpp written for Android 10 (Ten): it defines an 8-arg
+          # ctor but calls a 10-arg ctor symbol that does not exist in LOS16/P
+          # libmedia/libstagefright, causing:
+          #   undefined reference to 'android::AudioSource::AudioSource(...)'
+          # For LOS16 we drop this Q-only shim source from the build.
+          set -e
+          cd ~/android/los16
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('device/oppo/A33/libshims/Android.mk')
+          if not p.exists():
+              print('libshims/Android.mk not found; skipping')
+          else:
+              s = p.read_text()
+              if 'AudioSource.cpp' in s:
+                  s2 = s.replace('    AudioSource.cpp \\\n', '')
+                  s2 = s2.replace('    AudioSource.cpp\\\n', '')
+                  if s2 == s:
+                      # fallback: remove the token more loosely
+                      lines = [l for l in s.splitlines(True) if 'AudioSource.cpp' not in l]
+                      s2 = ''.join(lines)
+                  p.write_text(s2)
+                  print('patched: removed AudioSource.cpp from libshims/Android.mk')
+              else:
+                  print('AudioSource.cpp not referenced; nothing to do')
+          PY
+
+      - name: Patch kernel Makefile (filter broken LIBGCC)
+        run: |
+          # arch/arm64/Makefile:18 -> LIBGCC := $(shell $(CC) ... -print-libgcc-file-name)
+          # If CC fails at parse time, ccache error text (with ':') leaks into
+          # libs-y -> vmlinux-deps -> "multiple target patterns" at Makefile:806.
+          # Only keep a real .a path; otherwise set empty (no colon/leak into deps).
+          set -e
+          cd ~/android/los16
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('kernel/oppo/msm8939/arch/arm64/Makefile')
+          s = p.read_text()
+          old = 'LIBGCC \t\t:= $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name)'
+          # tolerate tab/space variants
+          if 'LIBGCC' in s and '-print-libgcc-file-name' in s:
+              lines = s.splitlines(True)
+              for i, line in enumerate(lines):
+                  if line.lstrip().startswith('LIBGCC') and '-print-libgcc-file-name' in line:
+                      indent = line[:len(line) - len(line.lstrip())]
+                      # Only keep the result if it looks like a real path; otherwise empty.
+                      lines[i] = indent + 'LIBGCC := $(shell $(CC) $(KBUILD_CFLAGS) -print-libgcc-file-name 2>/dev/null)\n'
+                      lines.insert(i + 1, indent + 'LIBGCC := $(if $(filter %.a,$(LIBGCC)),$(LIBGCC),)\n')
+                      print('patched LIBGCC line', i + 1)
+                      break
+              p.write_text(''.join(lines))
+          else:
+              print('LIBGCC line not found; skipping')
+          PY
+
+      - name: Patch kernel CC (bypass Python-2 gcc-wrapper.py)
+        run: |
+          # Makefile:345 -> CC = $(srctree)/scripts/gcc-wrapper.py $(REAL_CC)
+          # gcc-wrapper.py has "#! /usr/bin/env python2" and Python-2 print syntax.
+          # If python2 is missing, /bin/sh parses the .py file and fails with
+          #   /bin/sh: 1: Syntax error: "(" unexpected
+          # at scripts/mod/empty.o. Use the real compiler directly instead.
+          set -e
+          cd ~/android/los16
+          sed -i 's|^CC[[:space:]]*=.*gcc-wrapper.py.*$(REAL_CC).*|CC = $(REAL_CC)|' kernel/oppo/msm8939/Makefile
+          echo "== CC line now =="
+          grep -n '^CC[[:space:]]*=' kernel/oppo/msm8939/Makefile | head -3
+
+      - name: Set up Python for legacy LOS 16 build tools
+        run: |
+          set -e
+          export DEBIAN_FRONTEND=noninteractive
+          # Ubuntu 26.04 has NO python2 and no 'python' binary. AOSP scripts with
+          # "#!/usr/bin/env python" or Python-2 print statements die with:
+          #   env: 'python': No such file or directory  (exit 127)
+          #   SyntaxError: Missing parentheses in call to 'print'
+          # Provide python -> python3, and convert Py2-only .py scripts using
+          # lib2to3 from Python 3.7 (deadsnakes PPA). Do this FAST: scan/compile
+          # in-process (not one python process per file).
+          sudo apt-get install -y python3 python-is-python3 || true
+          sudo apt-get install -y python3.7 python3.7-lib2to3 2>/dev/null \
+            || echo "WARN: python3.7-lib2to3 unavailable; 2to3 conversion skipped"
+          mkdir -p ~/bin
+          ln -sf /usr/bin/python3 ~/bin/python
+          export PATH="$HOME/bin:$PATH"
+          hash -r
+          echo "python -> $(command -v python) ($(python --version 2>&1))"
+          echo "2to3 -> $(python3.7 -m lib2to3 --help >/dev/null 2>&1 && echo OK || echo MISSING)"
+
+          cd ~/android/los16
+
+          # Collect .py files from AOSP source roots only (skip prebuilts/out/.repo).
+          python3 - <<'PY' > /tmp/py_candidates.txt
+          import os
+          roots = [
+              "build","libcore","art","dalvik","system","frameworks","device","vendor",
+              "external","packages","bootable","development","platform_testing","compatibility",
+              "cts","tools","hardware","bionic","libnativehelper","pdk","sdk","toolchain",
+          ]
+          skip = {".git", ".repo", "out"}
+          n = 0
+          for root in roots:
+              if not os.path.isdir(root):
+                  continue
+              for dp, dns, fns in os.walk(root):
+                  dns[:] = [d for d in dns if d not in skip]
+                  for fn in fns:
+                      if fn.endswith(".py"):
+                          print(os.path.join(dp, fn))
+                          n += 1
+          print("COUNT=%d" % n, file=__import__("sys").stderr)
+          PY
+          echo "candidate py files: $(wc -l < /tmp/py_candidates.txt)"
+
+          # Find files that do NOT compile under Python 3 (single python3 process).
+          python3 - <<'PY' < /tmp/py_candidates.txt > /tmp/py2_bad.txt
+          import py_compile, sys
+          for line in sys.stdin:
+              p = line.rstrip("\n")
+              if not p:
+                  continue
+              try:
+                  py_compile.compile(p, doraise=True)
+              except Exception:
+                  print(p)
+          PY
+          echo "py3-compile failures: $(wc -l < /tmp/py2_bad.txt)"
+
+          if [ -s /tmp/py2_bad.txt ]; then
+            if python3.7 -m lib2to3 --help >/dev/null 2>&1; then
+              # Convert in chunks to avoid argv length limits.
+              split -l 200 /tmp/py2_bad.txt /tmp/py2bad_
+              N=0
+              for chunk in /tmp/py2bad_*; do
+                xargs -a "$chunk" python3.7 -m lib2to3 -w -n >/tmp/2to3.out 2>&1 || true
+                N=$((N + 1))
+                echo "  converted chunk $N"
+              done
+              rm -f /tmp/py2bad_* /tmp/2to3.out
+            else
+              echo "WARN: python3.7-lib2to3 unavailable; cannot auto-convert py2 scripts"
+            fi
+            # Runtime-only Py2 idioms that 2to3 may miss.
+            xargs -a /tmp/py2_bad.txt sed -i \
+              -e 's/hashlib\.md5(str)/hashlib.md5(str.encode("utf-8"))/g' \
+              -e 's/hashlib\.md5(name)/hashlib.md5(name.encode("utf-8"))/g' 2>/dev/null || true
+          fi
+
+          # Known critical AOSP generator used by libcore.
+          python3 -m py_compile libcore/annotations/generate_annotated_java_files.py
+          rm -rf libcore/annotations/__pycache__ 2>/dev/null || true
+          python -c "import sys; print('python OK:', sys.version.split()[0])"
 
       - name: Use compatible make for kernel 3.10
         run: |
