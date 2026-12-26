@@ -450,6 +450,27 @@ jobs:
           # Known critical AOSP generator used by libcore.
           python3 -m py_compile libcore/annotations/generate_annotated_java_files.py
           rm -rf libcore/annotations/__pycache__ 2>/dev/null || true
+
+          # Targeted fix: LOS16 build tools still use Py2 patterns that 2to3
+          # may miss (bytes-mode open + str regex => TypeError at runtime).
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('build/make/tools/event_log_tags.py')
+          if p.exists():
+              s = p.read_text(errors='replace')
+              s = s.replace('open(filename, "rb")', 'open(filename, "r", errors="replace")')
+              s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
+              p.write_text(s)
+              print('patched', p)
+          # merge-event-log-tags.py may also carry old except syntax on some trees
+          p2 = Path('build/make/tools/merge-event-log-tags.py')
+          if p2.exists():
+              s = p2.read_text(errors='replace')
+              s2 = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
+              if s2 != s:
+                  p2.write_text(s2)
+                  print('patched', p2)
+          PY
           python -c "import sys; print('python OK:', sys.version.split()[0])"
 
       - name: Use compatible make for kernel 3.10
