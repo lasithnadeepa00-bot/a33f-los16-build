@@ -410,16 +410,20 @@ jobs:
           echo "candidate py files: $(wc -l < /tmp/py_candidates.txt)"
 
           # Find files that do NOT compile under Python 3 (single python3 process).
-          python3 - <<'PY' < /tmp/py_candidates.txt > /tmp/py2_bad.txt
-          import py_compile, sys
-          for line in sys.stdin:
-              p = line.rstrip("\n")
-              if not p:
-                  continue
-              try:
-                  py_compile.compile(p, doraise=True)
-              except Exception:
-                  print(p)
+          # NOTE: do NOT combine heredoc stdin with '< file' redirection.
+          python3 - /tmp/py_candidates.txt > /tmp/py2_bad.txt <<'PY'
+          import sys
+          with open(sys.argv[1], encoding='utf-8', errors='ignore') as f:
+              for line in f:
+                  p = line.rstrip('\n')
+                  if not p:
+                      continue
+                  try:
+                      with open(p, 'rb') as srcf:
+                          src = srcf.read()
+                      compile(src, p, 'exec')
+                  except Exception:
+                      print(p)
           PY
           echo "py3-compile failures: $(wc -l < /tmp/py2_bad.txt)"
 
