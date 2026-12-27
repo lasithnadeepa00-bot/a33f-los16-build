@@ -507,7 +507,7 @@ jobs:
   d = hashlib.md5(name.encode('utf-8')).digest()[:4]""",
               )
               s = re.sub(r'print >> sys\.stderr, (.+)', r'print(\1, file=sys.stderr)', s)
-              s = re.sub(r'^(\s*)print ([^(\n].*)$', r'\1print(\2)', s, flags=re.MULTILINE)
+              s = re.sub(r'^(\s*)print (?!\()(.+)$', r'\1print(\2)', s, flags=re.MULTILINE)
               return s
 
           def fix_post_process_props(s):
@@ -516,7 +516,7 @@ jobs:
               s = s.replace(".itervalues()", ".values()")
               s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
               s = re.sub(r'print >> sys\.stderr, (.+)', r'print(\1, file=sys.stderr)', s)
-              s = re.sub(r'^(\s*)print ([^(\n].*)$', r'\1print(\2)', s, flags=re.MULTILINE)
+              s = re.sub(r'^(\s*)print (?!\()(.+)$', r'\1print(\2)', s, flags=re.MULTILINE)
               return s
 
           patch_file('build/make/tools/event_log_tags.py', fix_event_log_tags)
