@@ -470,7 +470,6 @@ jobs:
               else:
                   print('no-change', p)
               t = p.read_text(errors='replace')
-              # quick verification hints
               if 'open(output_file, "wb")' in t:
                   print('  WARN: still contains wb open in', p)
 
@@ -479,32 +478,51 @@ jobs:
               s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
               s = s.replace('open(output_file, "wb")', 'open(output_file, "w", encoding="utf-8", errors="replace", newline="\\n")')
               if "isinstance(data, bytes)" not in s:
-                  s = s.replace("    out.write(data)", "    if isinstance(data, bytes):\n      data = data.decode('utf-8', 'replace')\n    out.write(data)", 1)
+                  s = s.replace(
+                      "    out.write(data)",
+                      "    if isinstance(data, bytes):\n      data = data.decode('utf-8', 'replace')\n    out.write(data)",
+                      1,
+                  )
               s = s.replace("    out.close()", "    if output_file is not None:\n      out.close()", 1)
-              s = s.replace('print >> sys.stderr, "failed to write %s: %s" % (output_file, e)', 'print("failed to write %s: %s" % (output_file, e), file=sys.stderr)')
-              s = s.replace("print >> sys.stderr, 'failed to write %s: %s' % (output_file, e)", "print('failed to write %s: %s' % (output_file, e), file=sys.stderr)")
+              s = s.replace(
+                  '''print >> sys.stderr, "failed to write %s: %s" % (output_file, e)''',
+                  '''print("failed to write %s: %s" % (output_file, e), file=sys.stderr)''',
+              )
               return s
 
           def fix_merge_event_log_tags(s):
-              orig = s
               s = s.replace("except getopt.GetoptError, err:", "except getopt.GetoptError as err:")
               s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
               s = s.replace("import cStringIO", "from io import StringIO as _StringIO")
               s = s.replace("cStringIO.StringIO()", "_StringIO()")
               s = s.replace("print str(err)", "print(str(err))")
               s = s.replace("print __doc__", "print(__doc__)")
-              s = s.replace("by_tagname.iteritems()", "by_tagname.items()")
-              s = s.replace("by_tagnum.iteritems()", "by_tagnum.items()")
-              s = s.replace("""def hashname(str):
-            d = hashlib.md5(str).digest()[:4]""", """def hashname(name):
-            d = hashlib.md5(name.encode('utf-8')).digest()[:4]""")
-              # generic Py2 print>>stderr fallback
+              s = s.replace(".iteritems()", ".items()")
+              s = s.replace(".iterkeys()", ".keys()")
+              s = s.replace(".itervalues()", ".values()")
+              s = s.replace(
+                  """def hashname(str):
+  d = hashlib.md5(str).digest()[:4]""",
+                  """def hashname(name):
+  d = hashlib.md5(name.encode('utf-8')).digest()[:4]""",
+              )
               s = re.sub(r'print >> sys\.stderr, (.+)', r'print(\1, file=sys.stderr)', s)
+              s = re.sub(r'^(\s*)print ([^(\n].*)$', r'\1print(\2)', s, flags=re.MULTILINE)
+              return s
+
+          def fix_post_process_props(s):
+              s = s.replace(".iteritems()", ".items()")
+              s = s.replace(".iterkeys()", ".keys()")
+              s = s.replace(".itervalues()", ".values()")
+              s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
+              s = re.sub(r'print >> sys\.stderr, (.+)', r'print(\1, file=sys.stderr)', s)
+              s = re.sub(r'^(\s*)print ([^(\n].*)$', r'\1print(\2)', s, flags=re.MULTILINE)
               return s
 
           patch_file('build/make/tools/event_log_tags.py', fix_event_log_tags)
           patch_file('build/make/tools/merge-event-log-tags.py', fix_merge_event_log_tags)
           patch_file('build/make/tools/java-event-log-tags.py', fix_merge_event_log_tags)
+          patch_file('build/make/tools/post_process_props.py', fix_post_process_props)
           PY
           python -c "import sys; print('python OK:', sys.version.split()[0])"
 
