@@ -452,24 +452,59 @@ jobs:
           rm -rf libcore/annotations/__pycache__ 2>/dev/null || true
 
           # Targeted fix: LOS16 build tools still use Py2 patterns that 2to3
-          # may miss (bytes-mode open + str regex => TypeError at runtime).
+          # may miss or that become Py3 runtime errors.
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('build/make/tools/event_log_tags.py')
-          if p.exists():
+          import re
+
+          def patch_file(path, fn):
+              p = Path(path)
+              if not p.exists():
+                  print('MISSING', p)
+                  return
               s = p.read_text(errors='replace')
+              s2 = fn(s)
+              if s2 != s:
+                  p.write_text(s2)
+                  print('patched', p)
+              else:
+                  print('no-change', p)
+              t = p.read_text(errors='replace')
+              # quick verification hints
+              if 'open(output_file, "wb")' in t:
+                  print('  WARN: still contains wb open in', p)
+
+          def fix_event_log_tags(s):
               s = s.replace('open(filename, "rb")', 'open(filename, "r", errors="replace")')
               s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
-              p.write_text(s)
-              print('patched', p)
-          # merge-event-log-tags.py may also carry old except syntax on some trees
-          p2 = Path('build/make/tools/merge-event-log-tags.py')
-          if p2.exists():
-              s = p2.read_text(errors='replace')
-              s2 = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
-              if s2 != s:
-                  p2.write_text(s2)
-                  print('patched', p2)
+              s = s.replace('open(output_file, "wb")', 'open(output_file, "w", encoding="utf-8", errors="replace", newline="\\n")')
+              if "isinstance(data, bytes)" not in s:
+                  s = s.replace("    out.write(data)", "    if isinstance(data, bytes):\n      data = data.decode('utf-8', 'replace')\n    out.write(data)", 1)
+              s = s.replace("    out.close()", "    if output_file is not None:\n      out.close()", 1)
+              s = s.replace('print >> sys.stderr, "failed to write %s: %s" % (output_file, e)', 'print("failed to write %s: %s" % (output_file, e), file=sys.stderr)')
+              s = s.replace("print >> sys.stderr, 'failed to write %s: %s' % (output_file, e)", "print('failed to write %s: %s' % (output_file, e), file=sys.stderr)")
+              return s
+
+          def fix_merge_event_log_tags(s):
+              orig = s
+              s = s.replace("except getopt.GetoptError, err:", "except getopt.GetoptError as err:")
+              s = s.replace("except (IOError, OSError), e:", "except (IOError, OSError) as e:")
+              s = s.replace("import cStringIO", "from io import StringIO as _StringIO")
+              s = s.replace("cStringIO.StringIO()", "_StringIO()")
+              s = s.replace("print str(err)", "print(str(err))")
+              s = s.replace("print __doc__", "print(__doc__)")
+              s = s.replace("by_tagname.iteritems()", "by_tagname.items()")
+              s = s.replace("by_tagnum.iteritems()", "by_tagnum.items()")
+              s = s.replace("""def hashname(str):
+            d = hashlib.md5(str).digest()[:4]""", """def hashname(name):
+            d = hashlib.md5(name.encode('utf-8')).digest()[:4]""")
+              # generic Py2 print>>stderr fallback
+              s = re.sub(r'print >> sys\.stderr, (.+)', r'print(\1, file=sys.stderr)', s)
+              return s
+
+          patch_file('build/make/tools/event_log_tags.py', fix_event_log_tags)
+          patch_file('build/make/tools/merge-event-log-tags.py', fix_merge_event_log_tags)
+          patch_file('build/make/tools/java-event-log-tags.py', fix_merge_event_log_tags)
           PY
           python -c "import sys; print('python OK:', sys.version.split()[0])"
 
